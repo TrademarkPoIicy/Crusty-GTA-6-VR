@@ -891,10 +891,10 @@ index 24bd125..857317d 100644
                          write_bmp(
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..7f85b66
+index 0000000..ca0ed4a
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1181 @@
+@@ -0,0 +1,1412 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -951,9 +951,9 @@ index 0000000..7f85b66
 +float offset_at(float2 uv) {
 +    float d = depth.SampleLevel(exact, uv * depth_scale, 0);
 +    float z = units * to_view.x / max(abs(to_view.y + d * to_view.z), 1e-7);
-+    // Nearer than a third of the way to the screen is held there: the eyes
-+    // cannot bring it together anyway.
-+    return eye * shift * max(1.0 - screen / max(z, 0.01), -2.0);
++    // Nearer than a quarter of a metre is held there (what is in a car and
++    // in the hands is from half a metre on).
++    return eye * shift * (1.0 - screen / max(z, 0.25));
 +}
 +[RootSignature(RS)]
 +float4 ps(V v) : SV_Target {
@@ -970,6 +970,17 @@ index 0000000..7f85b66
 +    if (pad > 0.5 && pad < 1.5 && shift > 0.5
 +        && abs(v.uv.x - 0.5) < 0.02 && abs(v.uv.y - 0.5) < 0.035) {
 +        return float4(0, 0, 0, 0);
++    }
++    if (pad > 0.5 && pad < 1.5) {
++        // A part of the interface plane drawn by itself (units 1: only that
++        // part, from to_view.xy, depth_scale wide and high) is left out of
++        // the whole plane (units 2).
++        float2 in_part = (v.uv - to_view.xy) / max(depth_scale, 1e-6);
++        if (units > 1.5) {
++            if (all(in_part > 0.0) && all(in_part < 1.0)) return float4(0, 0, 0, 0);
++        } else if (units > 0.5) {
++            uv = to_view.xy + v.uv * depth_scale;
++        }
 +    }
 +    if (has_depth > 0.5) {
 +        // The camera pixel c that lands here: c + offset(c) = uv.
@@ -1314,6 +1325,17 @@ index 0000000..7f85b66
 +            },
 +            ..Default::default()
 +        };
++        // The minimap has a place of its own while the title is in plain play.
++        let map = crate::vr::map_zone().filter(|_| was.is_none() && menu.is_none());
++        let constants = match map {
++            Some(([left, top, wide, high], _)) => EyeConstants {
++                units: 2.0,
++                to_view: [left, top, 0.0],
++                depth_scale: [wide, high],
++                ..constants
++            },
++            None => constants,
++        };
 +        // The interface's views are the fifth and sixth, the menu's the last two.
 +        let first_view = match (was, menu) {
 +            (Some(_), _) => 8,
@@ -1338,10 +1360,21 @@ index 0000000..7f85b66
 +                    .min(height as f32 * scale / mh.max(1) as f32);
 +                (mw as f32 * fit, mh as f32 * fit)
 +            }
-+            None => (
-+                width as f32 * crate::vr::interface_width(),
-+                height as f32 * scale,
++            // What is drawn over the window (a mod menu) is as large as a
++            // menu of the title's; the title's interface has its own place.
++            None if was.is_some() => (
++                width as f32 * crate::vr::menu_box()[0],
++                height as f32 * crate::vr::menu_box()[1],
 +            ),
++            None => (
++                width as f32 * crate::vr::interface_box()[0],
++                height as f32 * crate::vr::interface_box()[1],
++            ),
++        };
++        let down = if was.is_none() && menu.is_none() {
++            crate::vr::interface_box()[2]
++        } else {
++            0.0
 +        };
 +        // SAFETY: an open list with this slot's heap and the image bound by
 +        // `record`; the fifth and sixth views are this plane's.
@@ -1373,9 +1406,14 @@ index 0000000..7f85b66
 +                },
 +            );
 +            list.SetGraphicsRoot32BitConstants(0, 12, (&raw const constants).cast(), 0);
-+            for left in [0u32, width] {
-+                let x = left as f32 + (width as f32 - w) * 0.5;
-+                let y = (height as f32 - h) * 0.5;
++            // Seen at the interface's own distance, a little below the middle.
++            let apart = crate::vr::apart_at(
++                crate::vr::interface_distance(),
++                width as f32 / height.max(1) as f32,
++            );
++            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
++                let x = left as f32 + (width as f32 - w) * 0.5 + eye * apart * width as f32;
++                let y = (height as f32 - h) * 0.5 + down * height as f32;
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
 +                    TopLeftX: x,
 +                    TopLeftY: y,
@@ -1391,6 +1429,36 @@ index 0000000..7f85b66
 +                    bottom: height as i32,
 +                }]);
 +                list.DrawInstanced(3, 1, 0, 0);
++            }
++            if let Some(([_, _, wide, high], [to_left, down, size])) = map {
++                let part = EyeConstants {
++                    units: 1.0,
++                    shift: 0.0,
++                    ..constants
++                };
++                list.SetGraphicsRoot32BitConstants(0, 12, (&raw const part).cast(), 0);
++                // As wide as asked, as high as its own shape makes it.
++                let w = width as f32 * size;
++                let h = w * (high * height as f32) / (wide * width as f32).max(1.0);
++                for (eye, at) in [(-1.0f32, 0u32), (1.0, width)] {
++                    let x = at as f32 + (0.5 - to_left + eye * apart) * width as f32 - w * 0.5;
++                    let y = (0.5 + down) * height as f32 - h * 0.5;
++                    list.RSSetViewports(&[D3D12_VIEWPORT {
++                        TopLeftX: x,
++                        TopLeftY: y,
++                        Width: w,
++                        Height: h,
++                        MinDepth: 0.0,
++                        MaxDepth: 1.0,
++                    }]);
++                    list.RSSetScissorRects(&[RECT {
++                        left: at as i32,
++                        top: 0,
++                        right: (at + width) as i32,
++                        bottom: height as i32,
++                    }]);
++                    list.DrawInstanced(3, 1, 0, 0);
++                }
 +            }
 +        }
 +        Ok(())
@@ -1422,13 +1490,7 @@ index 0000000..7f85b66
 +            ..Default::default()
 +        };
 +        // Each eye's picture is the camera's moved sideways by depth; at 25 m:
-+        let (screen_width, _) = crate::vr::screen_size(aspect);
-+        let apart = if crate::vr::depth_3d() {
-+            crate::vr::eye_offset() / screen_width.max(0.01)
-+                * (1.0 - crate::vr::screen_distance() / 25.0)
-+        } else {
-+            0.0
-+        };
++        let apart = crate::vr::apart_at(25.0, aspect);
 +        let size = height as f32 * 0.035;
 +        // SAFETY: an open list with this slot's heap and the image bound by
 +        // `record`, whose first two views are bound again (the mark reads
@@ -1457,6 +1519,55 @@ index 0000000..7f85b66
 +            }
 +        }
 +        Ok(())
++    }
++}
++
++/// A test run's picture on its way to a file: the buffer it was read into,
++/// the submission that fills it and the count of pictures it is.
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++struct TestRead {
++    buffer: ID3D12Resource,
++    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
++    number: u64,
++    shown: u32,
++}
++// SAFETY: a free-threaded D3D12 resource, used by the presenting thread.
++unsafe impl Send for TestRead {}
++static TEST_READ: Mutex<Vec<TestRead>> = Mutex::new(Vec::new());
++static TEST_SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// How many pictures apart a test run's are saved (`VICTORY_VR_TEST_EVERY`, default 180).
++fn test_every() -> u32 {
++    static EVERY: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
++        std::env::var("VICTORY_VR_TEST_EVERY")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .filter(|n| *n > 0)
++            .unwrap_or(180)
++    });
++    *EVERY
++}
++
++/// Saves the test pictures whose lists have run, as `frame-9<count>.png`
++/// (the left eye's half, then the right's).
++fn save_test_pictures() {
++    let done = finished();
++    let mut reads = TEST_READ.lock().unwrap_or_else(|e| e.into_inner());
++    let mut i = 0;
++    while i < reads.len() {
++        if reads[i].number <= done {
++            let read = reads.swap_remove(i);
++            #[cfg(feature = "diagnostics")]
++            crate::capture::save_read_back(
++                9_000_000 + u64::from(read.shown),
++                &read.buffer,
++                &read.footprint,
++            );
++            #[cfg(not(feature = "diagnostics"))]
++            let _ = read;
++        } else {
++            i += 1;
++        }
 +    }
 +}
 +
@@ -1610,9 +1721,18 @@ index 0000000..7f85b66
 +            return;
 +        }
 +        let (width, height) = (desc.Width as u32, desc.Height);
-+        let Some(target) = crate::vr::take_image(width, height, desc.Format.0) else {
-+            return;
++        // With no headset in a test run the picture is made all the same,
++        // into an image of the host's own, and saved now and then.
++        let (target, test) = match crate::vr::take_image(width, height, desc.Format.0) {
++            Some(target) => (target, false),
++            None => match self.vr_test_image(width, height) {
++                Some(target) => (target, true),
++                None => return,
++            },
 +        };
++        if test {
++            save_test_pictures();
++        }
 +        let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
 +        let done = finished();
 +        let Some(i) = work
@@ -1829,6 +1949,36 @@ index 0000000..7f85b66
 +            }
 +            true
 +        };
++        // A test run's image is read back every so often, to be saved once
++        // the list has run.
++        let mut read = None;
++        if test && recorded {
++            static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++            let shown = SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++            if shown.is_multiple_of(test_every()) {
++                // SAFETY: an open list of ours and the image it keeps.
++                unsafe {
++                    copy.list.ResourceBarrier(&[transition(
++                        &target.image,
++                        D3D12_RESOURCE_STATE_RENDER_TARGET,
++                        D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    )]);
++                    #[cfg(feature = "diagnostics")]
++                    {
++                        read = crate::capture::read_back(&self.device, &copy.list, &target.image);
++                    }
++                    copy.list.ResourceBarrier(&[transition(
++                        &target.image,
++                        D3D12_RESOURCE_STATE_COPY_SOURCE,
++                        D3D12_RESOURCE_STATE_RENDER_TARGET,
++                    )]);
++                }
++                if let Some((buffer, _)) = &read {
++                    copy.keep(buffer);
++                }
++                TEST_SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
++            }
++        }
 +        copy.close();
 +        if !recorded {
 +            crate::vr::image_flown(0);
@@ -1836,7 +1986,88 @@ index 0000000..7f85b66
 +        }
 +        let number = self.execute_own(copy);
 +        lists[i].1 = number;
-+        crate::vr::image_flown(number);
++        if let Some((buffer, footprint)) = read {
++            TEST_READ
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .push(TestRead {
++                    buffer,
++                    footprint,
++                    number,
++                    shown: TEST_SHOWN.load(std::sync::atomic::Ordering::Relaxed),
++                });
++        }
++        if !test {
++            crate::vr::image_flown(number);
++        }
++    }
++
++    /// `VICTORY_VR_TEST=1` with no headset: an image two frames wide, as a
++    /// headset's would be, for the picture to be made into.
++    fn vr_test_image(&self, width: u32, height: u32) -> Option<crate::vr::Target> {
++        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            // Only a diagnostics build can save pictures.
++            #[cfg(feature = "diagnostics")]
++            let saves = crate::capture::folder().is_some();
++            #[cfg(not(feature = "diagnostics"))]
++            let saves = false;
++            saves && std::env::var_os("VICTORY_VR_TEST").is_some_and(|v| v == "1")
++        });
++        if !*ON {
++            return None;
++        }
++        struct Image(ID3D12Resource, u32, u32);
++        // SAFETY: a free-threaded D3D12 resource, used by the presenting thread.
++        unsafe impl Send for Image {}
++        static IMAGE: Mutex<Option<Image>> = Mutex::new(None);
++        let mut image = IMAGE.lock().unwrap_or_else(|e| e.into_inner());
++        if !image
++            .as_ref()
++            .is_some_and(|i| (i.1, i.2) == (width, height))
++        {
++            let mut made: Option<ID3D12Resource> = None;
++            // SAFETY: a complete description and an out pointer of ours.
++            unsafe {
++                self.device
++                    .CreateCommittedResource(
++                        &D3D12_HEAP_PROPERTIES {
++                            Type: D3D12_HEAP_TYPE_DEFAULT,
++                            ..Default::default()
++                        },
++                        D3D12_HEAP_FLAG_NONE,
++                        &D3D12_RESOURCE_DESC {
++                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++                            Width: u64::from(width) * 2,
++                            Height: height,
++                            DepthOrArraySize: 1,
++                            MipLevels: 1,
++                            Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
++                            SampleDesc: DXGI_SAMPLE_DESC {
++                                Count: 1,
++                                Quality: 0,
++                            },
++                            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++                            ..Default::default()
++                        },
++                        D3D12_RESOURCE_STATE_RENDER_TARGET,
++                        None,
++                        &mut made,
++                    )
++                    .ok()?;
++            }
++            *image = Some(Image(made?, width, height));
++            tracing::info!(
++                width,
++                height,
++                "vr: (test) no headset: the picture for it is made into an image of the host's and saved every {} frames",
++                test_every()
++            );
++        }
++        image.as_ref().map(|i| crate::vr::Target {
++            image: i.0.clone(),
++            format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0,
++            stereo: true,
++        })
 +    }
 +
 +    /// A texture like the presented frame, to keep an eye's last frame in.
@@ -2573,10 +2804,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..b317a0b
+index 0000000..ece2263
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1793 @@
+@@ -0,0 +1,1885 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -2936,18 +3167,110 @@ index 0000000..b317a0b
 +}
 +
 +/// The size of the interface in the headset's picture, as a part of the
-+/// picture's own (`VICTORY_VR_UI_SCALE`, default 0.7): drawn around the
++/// picture's own (`VICTORY_VR_UI_SCALE`, default 0.28): drawn around the
 +/// middle, where a headset is sharp, instead of out at the picture's edges.
++/// With the default width its corners are about 25 degrees to each side and
++/// 17 up and down: what a head-fixed display can ask of the eyes.
 +pub(crate) fn interface_scale() -> f32 {
-+    setting("VICTORY_VR_UI_SCALE", 0.5, 0.2..=1.0)
++    setting("VICTORY_VR_UI_SCALE", 0.28, 0.15..=1.0)
++}
++
++/// Whether the title shows its plain play interface (no pause, menu or
++/// wheel), and when that was said.
++static HUD_PLAY: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
++
++/// Says whether the title shows its plain play interface now.
++pub fn hud_play(plain: bool) {
++    *HUD_PLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((plain, Instant::now()));
++}
++
++/// The minimap's own place in the headset's picture, while the title shows
++/// its plain play interface (`VICTORY_VR_MAP=0`: left in the interface's
++/// corner): the part of the interface plane it is in (left, top, width and
++/// height, each as a part of the plane's), and where it is drawn (its
++/// middle's distance to the left of and below the picture's middle, and its
++/// width, as parts of the picture's width, height and width). Larger than
++/// the rest of the interface, at the level of a dashboard, as driving games
++/// in VR have it.
++/// Whether the title is known to show something other than its plain play
++/// interface now: a pause or shop menu, or the weapon wheel.
++fn hud_menu() -> bool {
++    (*HUD_PLAY.lock().unwrap_or_else(|e| e.into_inner()))
++        .is_some_and(|(plain, at)| !plain && at.elapsed().as_millis() < 300)
++}
++
++/// The interface plane's place in the headset's picture: its width and
++/// height as parts of the picture's, and how far below the middle its middle
++/// is (a part of the picture's height). In plain play it is small and a
++/// little low; a menu or the weapon wheel fills the plane, so it is drawn
++/// larger and in the middle (`VICTORY_VR_MENU_WIDTH`, default 0.36, and
++/// `VICTORY_VR_MENU_SCALE`, default 0.5).
++pub(crate) fn interface_box() -> [f32; 3] {
++    if hud_menu() {
++        menu_box()
++    } else {
++        [interface_width(), interface_scale(), interface_down()]
++    }
++}
++
++/// A menu's size in the headset's picture (width and height as parts of the
++/// picture's; nothing lower than the middle): the title's own menus and its
++/// weapon wheel, and a mod menu drawn over the window.
++pub(crate) fn menu_box() -> [f32; 3] {
++    [
++        setting("VICTORY_VR_MENU_WIDTH", 0.36, 0.15..=1.0),
++        setting("VICTORY_VR_MENU_SCALE", 0.5, 0.15..=1.0),
++        0.0,
++    ]
++}
++
++pub(crate) fn map_zone() -> Option<([f32; 4], [f32; 3])> {
++    let plain = (*HUD_PLAY.lock().unwrap_or_else(|e| e.into_inner()))
++        .is_some_and(|(plain, at)| plain && at.elapsed().as_millis() < 300);
++    if !plain || setting("VICTORY_VR_MAP", 1.0, 0.0..=1.0) < 0.5 {
++        return None;
++    }
++    Some((
++        [0.008, 0.805, 0.182, 0.18],
++        [
++            setting("VICTORY_VR_MAP_LEFT", 0.045, -0.4..=0.4),
++            setting("VICTORY_VR_MAP_DOWN", 0.15, -0.4..=0.4),
++            setting("VICTORY_VR_MAP_SIZE", 0.075, 0.02..=0.4),
++        ],
++    ))
++}
++
++/// How far below the middle of the picture the interface's middle is, as a
++/// part of the picture's height (`VICTORY_VR_UI_DOWN`, default 0.03: about
++/// four degrees, where a dashboard's instruments sit).
++pub(crate) fn interface_down() -> f32 {
++    setting("VICTORY_VR_UI_DOWN", 0.03, -0.3..=0.3)
++}
++
++/// How far away the interface is seen, in metres (`VICTORY_VR_UI_DISTANCE`,
++/// default 0.8): nearer than the screen the picture is on, so it does not
++/// stand behind a car's dashboard and wheel while it is drawn over them.
++pub(crate) fn interface_distance() -> f32 {
++    setting("VICTORY_VR_UI_DISTANCE", 0.8, 0.3..=20.0)
++}
++
++/// How far each eye's copy of something that far away is from where the
++/// camera has it, in picture widths (to the right for the right eye when it
++/// is beyond the screen), for a picture of that shape.
++pub(crate) fn apart_at(metres: f32, aspect: f32) -> f32 {
++    if mode() == Mode::Flat {
++        return 0.0;
++    }
++    let (screen_width, _) = screen_size(aspect);
++    eye_offset() / screen_width.max(0.01) * (1.0 - screen_distance() / metres.max(0.05))
 +}
 +
 +/// The interface's width, as a part of the picture's (`VICTORY_VR_UI_WIDTH`,
-+/// default 0.36): the picture is far wider than a headset shows (126
++/// default 0.24): the picture is far wider than a headset shows (126
 +/// degrees at 96 from top to bottom), so the interface's corners are kept
-+/// within about 35 degrees of the middle, narrower than its height's part.
++/// within about 25 degrees of the middle, narrower than its height's part.
 +pub(crate) fn interface_width() -> f32 {
-+    setting("VICTORY_VR_UI_WIDTH", 0.36, 0.15..=1.0)
++    setting("VICTORY_VR_UI_WIDTH", 0.24, 0.15..=1.0)
 +}
 +
 +/// Metres from the head to the screen, for the present's stereo pass.
@@ -4886,7 +5209,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..a1f93f7 100644
+index fb24983..9b2da3e 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -4957,7 +5280,7 @@ index fb24983..a1f93f7 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,246 @@ mod host {
+@@ -2301,8 +2307,265 @@ mod host {
          }
      }
  
@@ -4978,6 +5301,25 @@ index fb24983..a1f93f7 100644
 +            return Some(PadState {
 +                buttons: if crate::vrcam::crouch_pressed() {
 +                    LEFT_STICK
++                } else {
++                    0
++                },
++                ..PadState::default()
++            });
++        }
++        // `VICTORY_VR_TEST_WHEEL=1` (a test run): the left shoulder is held
++        // from the tenth second on, four seconds in every eight, so the
++        // weapon wheel opens and closes.
++        static TEST_WHEEL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("VICTORY_VR_TEST_WHEEL").is_some_and(|v| v == "1")
++        });
++        if *TEST_WHEEL {
++            static BEGAN: std::sync::LazyLock<std::time::Instant> =
++                std::sync::LazyLock::new(std::time::Instant::now);
++            let t = BEGAN.elapsed().as_secs();
++            return Some(PadState {
++                buttons: if t >= 10 && t % 8 < 4 {
++                    LEFT_SHOULDER
 +                } else {
 +                    0
 +                },
@@ -5204,7 +5546,7 @@ index fb24983..a1f93f7 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2555,24 @@ mod host {
+@@ -2311,13 +2574,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -5232,7 +5574,7 @@ index fb24983..a1f93f7 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2847,10 @@ mod host {
+@@ -2592,7 +2866,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5245,7 +5587,7 @@ index fb24983..a1f93f7 100644
                  from.1 = std::fs::read_to_string(path)
                      .unwrap_or_default()
 diff --git a/crates/victory-hle/src/mousehook.rs b/crates/victory-hle/src/mousehook.rs
-index 670c377..2186c99 100644
+index 670c377..9c49f8b 100644
 --- a/crates/victory-hle/src/mousehook.rs
 +++ b/crates/victory-hle/src/mousehook.rs
 @@ -233,6 +233,13 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
@@ -5430,7 +5772,40 @@ index 670c377..2186c99 100644
  /// Whether the HUD component `hash` is shown, from the HUD manager's sorted
  /// table (`count` entries at `entries`).
  unsafe fn hud_comp_visible(base: usize, entries: u64, count: usize, hash: u32) -> bool {
-@@ -394,7 +551,8 @@ pub unsafe fn install(base: usize) {
+@@ -350,6 +507,32 @@ unsafe fn hud_table(base: usize) -> Option<(u64, usize)> {
+ 
+ /// Whether the title shows its weapon / equipment / radio wheel
+ /// (`hud_quick_select`), and no pause or shop menu.
++/// Whether the title shows its plain play interface: no pause, no menu, no
++/// shop and no weapon / radio wheel. `None` while that cannot be told.
++pub fn hud_in_play() -> Option<bool> {
++    let base = HUD_BASE.load(Ordering::Acquire);
++    if base == 0 {
++        return None;
++    }
++    // SAFETY: `BASE` is set only for the known build; the RVAs lie in its `.data`.
++    unsafe {
++        if *((base + UI_FRONTEND_ACTIVE) as *const u8) != 0
++            || *((base + USER_PAUSE) as *const u8) != 0
++            || *((base + MENU_PAUSE) as *const u8) != 0
++            || *((base + SYS_PAUSE) as *const u8) != 0
++            || ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0
++        {
++            return Some(false);
++        }
++        let (entries, count) = hud_table(base)?;
++        Some(
++            !hud_comp_visible(base, entries, count, HUD_PAUSE_MENU)
++                && !hud_comp_visible(base, entries, count, HUD_SHOP_MENU)
++                && !hud_comp_visible(base, entries, count, HUD_QUICK_SELECT),
++        )
++    }
++}
++
+ pub fn is_radial_wheel_active() -> bool {
+     let base = HUD_BASE.load(Ordering::Acquire);
+     if base == 0 {
+@@ -394,7 +577,8 @@ pub unsafe fn install(base: usize) {
          return;
      }
      HUD_BASE.store(base, Ordering::Release);
@@ -5442,10 +5817,10 @@ index 670c377..2186c99 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..ae204d7
+index 0000000..97ccd12
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1096 @@
+@@ -0,0 +1,1108 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -5993,7 +6368,19 @@ index 0000000..ae204d7
 +                .to_radians(),
 +        )
 +    });
-+    (*TEST_HEAD).map(|yaw| (Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), yaw), yaw))
++    // `VICTORY_VR_TEST_HEAD_SWEEP=<degrees>`: the test head also turns that
++    // far to each side and back, once in six seconds.
++    static SWEEP: LazyLock<f32> = LazyLock::new(|| {
++        std::env::var("VICTORY_VR_TEST_HEAD_SWEEP")
++            .ok()
++            .and_then(|v| v.trim().parse::<f32>().ok())
++            .map_or(0.0, f32::to_radians)
++    });
++    static BEGAN: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
++    let swept = *SWEEP * (BEGAN.elapsed().as_secs_f32() * std::f32::consts::TAU / 6.0).sin();
++    (*TEST_HEAD)
++        .map(|yaw| yaw + swept)
++        .map(|yaw| (Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), yaw), yaw))
 +}
 +
 +/// The turn of a test run's stand-in controllers from straight ahead
@@ -6544,10 +6931,10 @@ index 0000000..ae204d7
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..8331eb7
+index 0000000..feebb08
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,796 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7261,6 +7648,8 @@ index 0000000..8331eb7
 +/// Once a frame of the title, on the thread that updates its camera.
 +pub(crate) fn frame(base: usize, ped: usize, clock: u32) {
 +    BASE.store(base, Ordering::Relaxed);
++    // What the interface is showing, for how the headset's picture lays it out.
++    victory_gpu::vr::hud_play(crate::mousehook::hud_in_play().unwrap_or(false));
 +    if ped < 0x1_0000 {
 +        return;
 +    }
@@ -9488,7 +9877,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..2c41394 100644
+index cd346d4..86e7232 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -9598,7 +9987,7 @@ index cd346d4..2c41394 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,99 @@ VICTORY_LOG=info
+@@ -518,6 +611,148 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -9626,17 +10015,66 @@ index cd346d4..2c41394 100644
 +# The size of the interface in the headset, as a part of the picture's size.
 +# It is drawn around the middle of the view. Applies at once. In play: right
 +# grip held, Y and X.
-+# choices: 0.3|0.4|0.5|0.6|0.7|0.8|0.9|1.0
++# choices: 0.2|0.24|0.28|0.34|0.4|0.5|0.6|0.8|1.0
 +# label: VR interface height
-+VICTORY_VR_UI_SCALE=0.5
++VICTORY_VR_UI_SCALE=0.28
 +
 +# The interface's width, as a part of the picture's width. The picture is much
 +# wider than the headset shows, so this is smaller than the height: raise it
 +# if the interface looks squeezed, lower it if its sides are out of view.
 +# Applies at once.
-+# choices: 0.2|0.25|0.3|0.36|0.42|0.5|0.6|0.7
++# choices: 0.18|0.2|0.24|0.28|0.32|0.36|0.42|0.5|0.6|0.7
 +# label: VR interface width
-+VICTORY_VR_UI_WIDTH=0.36
++VICTORY_VR_UI_WIDTH=0.24
++
++# How far below the middle of the view the interface sits, as a part of the
++# picture's height (0.03 is about four degrees: dashboard level). Applies at
++# once.
++# choices: -0.05|0|0.03|0.06|0.1|0.15
++# label: VR interface lower by
++VICTORY_VR_UI_DOWN=0.03
++
++# The size of a menu in the headset (the pause menu, the weapon wheel, a mod
++# menu): its width and height as parts of the picture's. Larger than the
++# interface in play, as a menu fills its plane. Applies at once.
++# choices: 0.28|0.32|0.36|0.42|0.5
++# label: VR menu width
++VICTORY_VR_MENU_WIDTH=0.36
++
++# choices: 0.4|0.45|0.5|0.6|0.7
++# label: VR menu height
++VICTORY_VR_MENU_SCALE=0.5
++
++# The minimap gets a place of its own in the headset while you play: larger
++# than the rest of the interface, low in the middle of the view like a car's
++# instruments. 0: it stays in the interface's corner. Applies at once.
++# label: VR minimap at dashboard level
++VICTORY_VR_MAP=1
++
++# The minimap's width in the headset, as a part of the picture's width (0.075
++# is about 17 degrees). Applies at once.
++# choices: 0.05|0.06|0.075|0.09|0.11|0.14
++# label: VR minimap size
++VICTORY_VR_MAP_SIZE=0.075
++
++# How far below the middle of the view the minimap sits, as a part of the
++# picture's height (0.15 is about 18 degrees). Applies at once.
++# choices: 0.08|0.11|0.15|0.19|0.23
++# label: VR minimap lower by
++VICTORY_VR_MAP_DOWN=0.15
++
++# How far to the left of the middle the minimap sits, as a part of the
++# picture's width (negative: to the right). Applies at once.
++# choices: -0.1|-0.045|0|0.045|0.1|0.15
++# label: VR minimap left by
++VICTORY_VR_MAP_LEFT=0.045
++
++# How far away the interface is seen, in metres. Nearer than a car's
++# dashboard is far, so it does not stand behind what it is drawn over.
++# Applies at once.
++# choices: 0.5|0.65|0.8|1|1.5|2|3
++# label: VR interface distance
++VICTORY_VR_UI_DISTANCE=0.8
 +
 +# Strength of the depth effect (1: as the eyes are apart; 0: none). Applies at once.
 +# choices: 0.0|0.5|0.75|1.0|1.25|1.5|2.0

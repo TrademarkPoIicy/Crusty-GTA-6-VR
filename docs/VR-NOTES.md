@@ -188,3 +188,18 @@ an instance of the game runs.
 - The aim's mark (`vr::aim_mark`, `Stereo::record_mark`): where the title's camera points, seen from the head's
   view; the middle of the interface plane is left out while it shows. `VICTORY_VR_TEST=1` compiles the headset
   pass once, so a shader mistake shows without a headset.
+
+## The headset's picture without a headset, the interface and depth in a car (2026-12-12, evening)
+
+- `VICTORY_VR_TEST=1` with a diagnostics build and `VICTORY_CAPTURE`: with no session the stereo pass runs into an
+  image of the host's (two frames wide) and every `VICTORY_VR_TEST_EVERY`th is saved as `frame-9<count>.png`. This is
+  how to look at depth, the interface and the aim's mark without a headset; the eyes' offset of a thing is measured
+  by matching a patch of the left half in the right.
+- In a car everything inside measured the same offset: the pass held what is nearer than a third of the screen's
+  distance (1 m) there. It now holds from 0.25 m; the inside then measures 0.25 to 0.6 m as it should.
+- The interface: `interface_box()` (plain play: `VICTORY_VR_UI_WIDTH` 0.24, `VICTORY_VR_UI_SCALE` 0.28,
+  `VICTORY_VR_UI_DOWN` 0.03; a menu or the wheel: `VICTORY_VR_MENU_*` 0.36 by 0.5), each eye's copy moved for
+  `VICTORY_VR_UI_DISTANCE` (0.8 m). `map_zone()`: the minimap's part of the plane drawn by itself while
+  `mousehook::hud_in_play()` says plain play, and left out of the plane.
+- The weapon wheel: `VICTORY_VR_TEST_WHEEL=1` with `VICTORY_VR_TEST_HEAD_SWEEP=25` shows the view standing still while
+  the wheel is open: the camera update is not run then. Not solved.

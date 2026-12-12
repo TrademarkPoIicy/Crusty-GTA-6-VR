@@ -10,7 +10,7 @@ it on.
 - [ ] Head roll and turn speed with a real head (only checked with stand-in values)
 - [ ] The game's own camera pitch does not always reach the wanted angle (seen in one log; cause not found)
 - [ ] Two-eye mode (`VICTORY_VR_3D=eyes`) shows doubles on moving things; true per-eye rendering on every frame, without alternating, is the goal
-- [ ] Depth mode smears near close objects, where what one eye should see behind an edge is filled from beside it
+- [ ] Depth mode smears near close objects, where what one eye should see behind an edge is filled from beside it (more visible now that a car's inside has its real depth)
 - [ ] Cutscenes, vehicle interior cameras and scripted cameras: never looked at in VR
 - [ ] Comfort options: snap turn, vignette while moving, seated mode, height calibration
 
@@ -44,11 +44,14 @@ it on.
 
 ## Menus and interface
 
+- [ ] The weapon wheel: while it is open the game stops updating its camera, so the picture stays where it was and the head no longer turns the view (it feels like a flat screen). The wheel itself is now drawn larger; the view still needs to follow the head
+- [ ] The new interface layout is checked in test pictures only, not in the headset: the interface within about 25 degrees of the middle, the minimap larger and low in the middle, the interface seen 0.8 m away
+- [ ] The minimap's place in the interface plane is fixed for a 16:9 picture
+- [ ] Show the headset's picture in the game window (a mirror), so VR can be checked on a flat screen; today test runs save it as pictures
 - [ ] The `F1` settings menu in the headset (right grip + left menu button): built, unconfirmed
 - [ ] The Menyoo DX12 mod menu in the headset: the overlay layer is built, unconfirmed
-- [ ] Interface position and width still need tuning
-- [ ] Pause menu, map, phone, weapon wheel and subtitles: placement in VR
-- [ ] Minimap, health and the like as wrist or world-anchored panels instead of screen corners
+- [ ] Pause menu, map, phone and subtitles: placement in VR
+- [ ] Health and the like as wrist or world-anchored panels instead of a plane
 
 ## Launcher and install
 
