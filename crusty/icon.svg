@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b1d6e"/>
+      <stop offset="0.55" stop-color="#c2377a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7fe3ff"/>
+      <stop offset="1" stop-color="#2a6bd6"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="240" height="240" rx="52"/></clipPath>
+  </defs>
+  <!-- background tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#sky)"/>
+  <!-- sun on the horizon -->
+  <circle cx="128" cy="196" r="46" fill="#ffd27a" opacity="0.55" clip-path="url(#tile)"/>
+  <rect x="8" y="196" width="240" height="52" fill="#2a1247" opacity="0.55" clip-path="url(#tile)"/>
+  <!-- head strap -->
+  <path d="M40 118 Q128 52 216 118" fill="none" stroke="#1b1230" stroke-width="14" stroke-linecap="round"/>
+  <!-- headset body -->
+  <path d="M40 104 h176 a18 18 0 0 1 18 18 v44 a18 18 0 0 1 -18 18 h-52 q-10 0 -16 -10 l-6 -10 q-6 -9 -12 0 l-6 10 q-6 10 -16 10 h-52 a18 18 0 0 1 -18 -18 v-44 a18 18 0 0 1 18 -18 z"
+        fill="#f4f1fa" stroke="#1b1230" stroke-width="8" stroke-linejoin="round"/>
+  <!-- lenses -->
+  <rect x="50" y="118" width="62" height="42" rx="16" fill="url(#lens)" stroke="#1b1230" stroke-width="5"/>
+  <rect x="144" y="118" width="62" height="42" rx="16" fill="url(#lens)" stroke="#1b1230" stroke-width="5"/>
+  <!-- lens glints -->
+  <path d="M62 132 q8 -8 20 -8" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity="0.8"/>
+  <path d="M156 132 q8 -8 20 -8" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity="0.8"/>
+</svg>

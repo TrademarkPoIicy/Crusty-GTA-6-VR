@@ -1,0 +1,31 @@
+{
+  "ports": [
+    {
+      "id": "victory-xmem",
+      "name": "VIctory xmem (AMD)",
+      "cards": "AMD RX 6000, 7000, 9000 and the Radeon PRO cards of those generations",
+      "state": "works",
+      "url": "https://github.com/lobomfz/VIctory-xmem",
+      "commit": "6d35379e9622b490ffcd1ff6b77da212c4554aa5",
+      "note": "Downloaded for you at the commit the VR change is made for. The only port VR has run on so far."
+    },
+    {
+      "id": "victory-linux-nvidia",
+      "name": "victory-linux-nvidia (NVIDIA)",
+      "cards": "NVIDIA",
+      "state": "not-yet",
+      "url": "https://github.com/dfmbrollins/victory-linux-nvidia",
+      "commit": "",
+      "note": "No VR change for this port yet: it has no look hook and its pad and present code differ. It needs someone with an NVIDIA card."
+    },
+    {
+      "id": "folder",
+      "name": "A port in a folder on this PC",
+      "cards": "whatever that port supports",
+      "state": "folder",
+      "url": "",
+      "commit": "",
+      "note": "A git checkout of any port you already have. Crusty tries each VR change it has on it and changes nothing when none fits."
+    }
+  ]
+}

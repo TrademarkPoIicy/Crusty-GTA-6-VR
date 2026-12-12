@@ -1,0 +1,171 @@
+# VR mode: state and findings (2026-12-12)
+
+Working notes for the VR mode: what exists, what was found, and the addresses it depends on. Never build while
+an instance of the game runs.
+
+## What exists
+
+- `crates/victory-vr`: pose math, play rig, two-bone IK, stick helpers (portable, tested).
+- `crates/victory-gpu/src/vr.rs` + `vr/xr.rs`: OpenXR session on its own thread and queue (hand-written bindings,
+  loader from `deps/openxr/openxr_loader.dll`), head pose, controllers, two quad layers (one per eye) on a screen
+  placed where the head looked when the frame's camera was set. A report line every 2 s (`vr: last 2 s`).
+- `crates/victory-gpu/src/host/vr.rs`: the presented frame into the session's image. Modes (`VICTORY_VR_3D`):
+  `depth` (default; both eyes every frame from the frame and its depth map), `eyes` (camera moved per eye on
+  alternate frames; each frame shown to the eye it was drawn for), `0` (flat copy). The interface plane is drawn
+  around the middle at `VICTORY_VR_UI_SCALE`.
+- `crates/victory-hle/src/mousehook.rs`: the head's heading and pitch change added to the look hook's deltas.
+- `crates/victory-hle/src/vrcam.rs`: detour of the camera-update function; first person (camera at the player's
+  position + eye height, ahead along the heading), wide field of view, per-eye shift.
+- `crates/victory-hle/src/modules/gameinput.rs`: controllers as the first pad (also through XInput); right stick
+  button toggles first person; right grip held: left stick is the D-pad, right stick moves the eyes.
+- Self-runs are allowed by the user since 2026-12-12 (press A at the start screen: `VICTORY_AUTO_ENTER=1`).
+- `run.sh`: `VICTORY_VR=1` block (bridge manifest into the prefix, loader path; MAKO, frame generation, NR and
+  Menyoo off for the run). Without VR the runtime is hidden (`XR_RUNTIME_JSON=/nonexistent`).
+
+## Things found the hard way
+
+- A visible OpenXR runtime at device creation breaks the unified memory: Proton's vkd3d asks `wineopenxr` for
+  Vulkan extensions and each 3.8 GB mirror then takes seconds (the title's 30 s watchdog ends the start). So
+  `wineopenxr` is disabled by the prefix's `DllOverrides` until the device stands (`vr::before_device`), then
+  allowed for the session's own load.
+- The session must not be bound to the host's queue (own queue on the same device).
+- Menyoo reads pads from XInput only, never from the title's GameInput; it has no setting to start in first person.
+
+## Addresses for build 1.0.2.1 (from Menyoo DX12 v3.0.1's source and address table,
+`xmem/game/menyooStuff/rvas.json`)
+
+- Rendered camera frame `0xa02cf40`: rows right `+0x00`, forward `+0x10`, up `+0x20`, position `+0x30` (x and y
+  within a 32 m sector, z, sector numbers packed in the fourth word), vertical field of view in degrees `+0x50`.
+- Camera update function `0x5489f0`, called once from `0xa81960`; the caller copies the frame right after.
+- Local player ped pointer `0xab56e38`; ped matrix rows at `+0x40..`, packed position `+0x70`; entity id `+0x9c`.
+- Frame clock in ms `0xabbef40`. Frame viewport table `0xa94bbb0` (records of `0x730`).
+- Ped skinning: function `0x355b170(draw_buf, ped, mode, frame, flag)`, called from `0x35ac160`.
+- Skeleton pose buffer (Menyoo `with_scaled_player_skeleton`): `buf = *(skel)`, bone count `skel+0x1d4`, slot
+  count `skel+0x1d8`; a bone's slot is the `i16` at `buf + slots*0x60 + 0x30 + bone*2`; a slot's transform is at
+  `buf + (slots+1)*0x30 + slot*0x30`: quaternion `+0x00`, position `+0x10`, scale `+0x20`, in the ped's space.
+  Bone id to index: function `0x746e0`. Menyoo looks bones up by name (`find_bone(b"SKEL_Head")`, `src/hook.rs`).
+
+## Open, in the order the user wants them
+
+1. Camera glued to the eyes: done in `vrcam.rs` (2026-12-12). The player's skeleton is reached as Menyoo does:
+   `0x4d9fa40(entity id at ped+0x9c)` gives the ped's slot table, `0x4db7870(table)` its animation owner, the
+   skeleton is `*(*(owner+0x80)+0x40)`; the head bone is `SKEL_Head` (index 218) by `0x746e0`. A self-run
+   (`VICTORY_VR_TEST=1 VICTORY_AUTO_ENTER=1 VICTORY_BENCH_ROUTE=downtown`) logs "the player's skeleton is
+   found" and "head bone: followed". What it looks like in the headset is for the user to say; the eye offset
+   from the bone is `VICTORY_VR_HEAD_UP` / `VICTORY_VR_HEAD_FORWARD` (right grip + right stick in play).
+   The player's ped is not the entity the ped skinning function (`0x355b170`) takes, and the entity block
+   look-up `0x4eaa5c0` does not know its id: neither leads to the skeleton.
+2. Hands: written 2026-12-12 (`crates/victory-hle/src/vrhands.rs`), seen working only in the log so far.
+   - `vr.rs` has a grip pose action for each controller (`/user/hand/*/input/grip/pose`), located against the
+     view space each frame: `victory_gpu::vr::hands()`.
+   - The three functions that make skinning matrices are detoured (`0x4e333f0(job)`, the skeleton in the job's
+     first word; `0x534dba0(skeleton, out, count, remap)`; `0x534d620(out, skeleton, remap, count, dq)`; each
+     begins with pushes). For the player's skeleton the arms are turned in the pose buffer before the call and
+     put back after: two-bone IK on `SKEL_[LR]_UpperArm` / `Forearm` / `Hand` (indices 117-119 and 325-327),
+     the hand laid as the grip lies by its finger roots (`SKEL_[LR]_Finger10/20/40`). Parents: `i16`s at
+     `*(*(skel+0x18)+0x40)` for the first `*(skel+0x1d0)` bones, `*(skel+0x198)` for the rest. Quaternions are
+     x, y, z, w and turn vectors the usual way; the ped's space is x right, y forward, z up, origin near the
+     pelvis (head bone about z 0.6, shoulders x ±0.19, arm 0.56 m).
+   - The hand's place: eyes (head bone + `vrcam::eye_from_head`) plus the grip's position along the camera's
+     right, up and forward, through the ped's matrix. `VICTORY_VR_HANDS=0` leaves the arms to the title.
+   - `VICTORY_VR_TEST=1` runs without a runtime now (`run.sh`) and holds two hands out ahead of the chest when
+     no controller is tracked; "vr: hands: last 2 s" gives calls, arms moved and, for each arm, shoulder, head,
+     wrist asked for and reached. A self-run gave the wrists where asked whenever the route's camera faced
+     the way the ped does.
+   - The body faces where the head looks (`VICTORY_VR_BODY`, on by default): before the arms are placed every
+     bone is turned about the head bone's upright axis by the angle between the camera's forward and the
+     ped's; in a vehicle (`current_vehicle` `0xab760c8` not null) only `SKEL_Spine0` (bone 109) and what
+     hangs on it, about the waist, at most 69 degrees. Without it the hands were placed from the camera while
+     the body faced where the ped walks, so the arms went behind the back. Seen in a captured frame in the
+     car; on foot only in the log (turned 60 to 99 degrees, wrists reached).
+   - Later the same day, after the user's headset test (looking far down flipped the body; on foot only the
+     upper body turned): the turn is now taken from the camera's right (level at any pitch), and "in a seat"
+     needs the vehicle pointer and the knee about level with the hip (`SKEL_L_Thigh` / `SKEL_L_Calf`), since
+     the pointer is `[inference]` not cleared on getting out. The body is left to the title outside first
+     person. `VICTORY_VR_TEST_TURN=<degrees>` with `VICTORY_VR_FIRST_PERSON=0` (test runs) turns the body in
+     the title's own camera: a capture from behind showed legs and trousers turning with the torso on foot.
+     The whole-ped skinning function (`0x355b170`) is hooked too but is never called with the player's ped.
+   - Crouch from the headset (`VICTORY_VR_CROUCH`): `vr.rs` keeps the head's height (stage space where the
+     runtime has one) and the standing height (the tallest lately); 35 cm below it `vrcam.rs` calls
+     `set_ped_stance` `0x4be0420(ped, 1, 1)`, within 22 cm `(ped, 0, 1)`, on the change only, not in a
+     vehicle. `VICTORY_VR_TEST_CROUCH=1` toggles it every 4 s: the calls ran clean; no crouched frame seen.
+   - 2026-12-12, later: crouching from the headset does not work and is off by default. A test from an
+     outside camera (`tools/vr-test.sh ... VICTORY_VR_TEST_CROUCH=1 VICTORY_VR_TEST_CAM=1.8,1.2,0.3`) showed
+     the player upright after `set_ped_stance(ped, 1, 1)` and after the left stick's button (which
+     switched something else: the picture went darker and the HUD left). What crouches the player in this
+     build is not known. The right stick's button no longer switches first person off (the user turned
+     with that stick, pressed it in by accident and saw the title's camera above the head): first
+     person is only switched by `VICTORY_VR_FIRST_PERSON`. Menyoo is loaded in VR again (`run.sh`,
+     `VICTORY_VR_MENYOO=0` leaves it out; the test script does). The interface plane is narrower than it
+     is tall now (`VICTORY_VR_UI_WIDTH` 0.36 of the picture's width, `VICTORY_VR_UI_SCALE` 0.5 of its
+     height): at 96 degrees from top to bottom a 16:9 picture is 126 degrees wide, and at 0.6 of it the
+     interface's corners were 50 degrees to the side. Unseen in a headset.
+   - 2026-12-12, evening. The camera is placed at the eyes whether or not the head steers (it used to stop
+     when the headset was not tracked, and the title's camera behind the head showed). Menyoo draws over
+     the swap chain's picture inside `Present`, after the headset's picture is taken: `host/vr.rs` keeps a
+     copy of the window's picture before the present (`vr_before_present`) and the buffer after it
+     (`vr_presented`), and the next frame draws where the two differ (red channel, `pad` 3 in the shader)
+     into each eye, sized as the interface. Unseen in a headset. Beside Menyoo `XInputGetState` begins
+     `55 48 83 ec 30`, not Wine's hot-patch instruction: both are detoured now. With a view for each eye
+     on alternate frames each eye's screen stays where its own frame's head looked (`screens`), and a
+     frame drawn from the head's whole orientation is shown on a screen tilted the same (`view_applied`).
+   - Not done: the forearm does not twist with the wrist; fingers keep the title's animation; what the ped
+     holds (a weapon) is placed by the title from the pose it animated, so it does not follow the moved hand.
+   - The settings menu from the controllers: right grip held + the left controller's menu button opens and
+     closes it; open, a stick selects and changes, A applies, X resets, B closes (`vr::menu_keys`, read by
+     `host/panel.rs`); the pad is neutral for the title meanwhile. The menu's texture is drawn into each eye's
+     picture (`host/vr.rs`, `panel::VR_MENU`), not in the flat mode. Unseen in a headset so far.
+   - Weapons, first part done 2026-12-12 (`crates/victory-hle/src/vrguns.rs`): what a hand holds goes with
+     the moved hand, and points where the controller points.
+     - How the title places a carried weapon was found with `vrwatch.rs` (a page made read-only, the writers
+       of a range noted): one function, `0x11d0a0(entity, matrix, tell)`, copies 64 bytes to `entity + 0x40`
+       (rows right, forward, up, then the packed position) and with `tell` calls the entity's method at
+       `+0x1a0` of its table. It is detoured (`c5 fc 10 02 c5 fc 10 4a 20` begin it); for a weapon in a hand
+       of the player's the matrix is turned and moved as that hand was (from where the title animated the
+       hand bone to where the arm's solution has it, `vrguns::hand_moved`), and the title's own update,
+       drawing and attachments follow. Writing `entity + 0x70` later in the frame, or the weapon's own
+       skeleton during its skinning, changes nothing that is drawn.
+     - The weapons a ped carries: `get_ped_weapon_mgr` `0x51cada0(entity id)`, equipped slots at
+       `manager + 0x1410 + 0x88 + point` (18 attach points, `0xff` none), the slots' array at `+0x1488`,
+       `resolve_slot_weapon_obj` `0x1d89d0(slot + 0x80, owner)`. Point 0 is the right hand; 2 a holster
+       (the pistol is tucked in the waistband at the back); 1 `[inference]` the left hand.
+       `get_ped_held_weapon_obj` gave nothing in these runs. A weapon's skeleton (76 bones for the pistol)
+       has its parent matrix pointer (second word) at `object + 0x40`.
+     - Pointing: `vr.rs` has an aim pose for each controller (`aims()`); the hand bone is turned so that the
+       weapon, lying in the hand as the title holds it (`vrguns::lie_in_hand`), has its barrel along the
+       ray. The pistol's model has its barrel along its own -X and its top along +Z.
+       (Corrected later the same day: the barrel is along the model's +X. It is learned for each weapon
+       while the left trigger is held: the title's animation then holds the barrel along the title's
+       camera, so the model's axis nearest the camera's forward is the barrel's; +X until learned.)
+     - The view and the aim are apart (`VICTORY_VR_AIM`, on): in first person `vrcam::head_view` writes the
+       head's own orientation (heading, pitch and roll) into the rendered camera frame's rows, from the
+       headset's rotation and the world heading of its heading 0 (taken from the title's camera after a
+       gap; the right stick turns it, `VICTORY_VR_TURN_SPEED`). The title's own camera, which the shot
+       follows, is turned through the look hook (`vrcam::steer`, replacing what the title put in the look
+       block) to where the head looks or, with a weapon in the right hand, to the point 25 m out along the
+       controller's aim ray. The camera function does not fill the frame on every call: a forward equal to
+       the one written last is ours, and only a fresh one says where the title's camera points. A test
+       (`VICTORY_VR_TEST_HEAD=0 VICTORY_VR_TEST_AIM_YAW=-30 VICTORY_VR_TEST_AIM=fire`) had the title's
+       camera settle on the wanted heading to 0.01 degrees and the pistol's shots land on a pillar 30
+       degrees right of the view's middle.
+     - Not done: the title's crosshair is still drawn in the middle of the picture and no longer says where
+       the shot goes; nothing for the second hand on a long gun; no weapon in the left hand (the title
+       carries one weapon; dual wielding needs a second object placed and fired by us); a holstered weapon
+       is only in the hand while the title draws it (aiming); the stand-in right arm is out of reach in
+       the aiming stance in test runs (cause not looked at); only the pistol was tried.
+   - Test runs without anyone playing: `tools/vr-test.sh <name> [seconds] VAR=value...` starts the diagnostics
+     build (`PROFILE=diag PKG=victory ./build.sh build`), saves a frame every 3 s once the player's
+     skeleton is found, stops the game and prints the VR lines of the log. Switches: `VICTORY_VR_TEST_GUN=
+     7f0243fe` (the player is given a pistol and takes it), `VICTORY_VR_TEST_AIM=1|fire` (left trigger held,
+     right pulled every other second), `VICTORY_VR_TEST_CAM=right,forward,up` (the camera that far from the
+     player, looking at them; the stand-in hands are then ahead of the ped), `VICTORY_VR_FIRST_PERSON=0`
+     with `VICTORY_VR_TEST_TURN=<degrees>`, `VICTORY_VR_TEST_CROUCH=1`, `VICTORY_VR_TEST_WATCH=1` (the
+     writers of the held weapon's matrix). Without a route the player stands on a pavement downtown.
+   VR settings are live: `victory_gpu::vr::setting` reads `run.conf` every second (group "VR" in
+   `run.conf.default`, so the F1 menu and the launcher list them) and `adjust` changes one in play (right grip
+   held: right stick the eyes, Y/X the interface size, B/A the field of view).
+3. True stereo at full rate is not possible by a hook (the scene would be drawn twice); `eyes` mode halves the
+   rate for each eye, `depth` keeps it. `[inference]` a hybrid (true view for one eye, depth view for the other)
+   has not been tried.
+4. Unconfirmed in the headset: interface plane placement, wide field of view while aiming, eye matching in
+   `eyes` mode after the frame-clock fix.

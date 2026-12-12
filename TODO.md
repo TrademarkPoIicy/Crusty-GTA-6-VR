@@ -1,0 +1,79 @@
+# Crusty GTA 6 VR: what still needs doing
+
+Everything known to be open, by area. It will grow. Within each group, what the game is worst without comes first.
+"Unconfirmed" means it is built but nobody has checked it with a headset on. If you fix one, say what you tested
+it on.
+
+## Camera and view
+
+- [ ] Confirm the camera stays at the character's eyes in the headset (the fix for it floating above or behind him is built, unconfirmed)
+- [ ] Head roll and turn speed with a real head (only checked with stand-in values)
+- [ ] The game's own camera pitch does not always reach the wanted angle (seen in one log; cause not found)
+- [ ] Two-eye mode (`VICTORY_VR_3D=eyes`) shows doubles on moving things; true per-eye rendering on every frame, without alternating, is the goal
+- [ ] Depth mode smears near close objects, where what one eye should see behind an edge is filled from beside it
+- [ ] Cutscenes, vehicle interior cameras and scripted cameras: never looked at in VR
+- [ ] Comfort options: snap turn, vignette while moving, seated mode, height calibration
+
+## Body and hands
+
+- [ ] Palm and wrist angles with real controllers (arms are verified only against stand-in targets)
+- [ ] The right arm is out of reach in the aim stance (seen with stand-in hands)
+- [ ] Crouch by headset height: not working, off by default; neither the game's stance call nor the stick click crouches
+- [ ] Looking far down flipped the body: fixed in a test run, unconfirmed in the headset
+- [ ] Fingers: no finger posing or grip animation
+- [ ] Left hand in vehicles (steering wheel, door handles) and the body in vehicles beyond the spine turn
+- [ ] Body turn while swimming, climbing, in ragdoll and in cover: untested
+
+## Guns
+
+- [ ] The crosshair is still drawn in the middle of the picture and no longer shows where shots go: hide it, or draw a dot or laser along the barrel
+- [ ] Some guns do not work from the weapon wheel; which ones is not known yet
+- [ ] Two-handed grip for rifles and shotguns
+- [ ] Dual wielding, for handguns and submachine guns only
+- [ ] Left-hand weapons (the left attach point is inferred, never seen in use)
+- [ ] Bullets from the muzzle: shots follow the controller's aim ray through the game's camera and do not yet start at the muzzle
+- [ ] Barrel direction for every weapon (learned per weapon while aiming; only the pistol is verified)
+- [ ] Aiming down sights by bringing the gun to the eye
+- [ ] The holstered gun is shown in the hand when not aiming
+- [ ] The gun is blurred in first person in some frames
+- [ ] Reloading, weapon switching by gesture, melee, throwables
+- [ ] Picking guns up from the world with the hands
+
+## Menus and interface
+
+- [ ] The `F1` settings menu in the headset (right grip + left menu button): built, unconfirmed
+- [ ] The Menyoo DX12 mod menu in the headset: the overlay layer is built, unconfirmed
+- [ ] Interface position and width still need tuning
+- [ ] Pause menu, map, phone, weapon wheel and subtitles: placement in VR
+- [ ] Minimap, health and the like as wrist or world-anchored panels instead of screen corners
+
+## Launcher and install
+
+- [ ] A real first-time install on a clean machine (the download and the VR change are tested; the long build after them only against a stand-in port folder)
+- [ ] The launcher's Play buttons with the real game
+- [ ] The OpenXR loader the installer builds, in the game (the test PC uses one built earlier by hand)
+- [ ] The package-install step of the one-line installer (the test PC already had everything)
+- [ ] Image-based systems (Bazzite, SteamOS, Silverblue): the installer only names the packages there
+- [ ] The VR settings as rows in the launcher (today only in the port's `run.conf`)
+- [ ] Headset runtime help: find or start WiVRn, and say clearly when the headset is not connected
+- [ ] Updates from the launcher, and a button that saves the log for a bug report
+
+## Other ports
+
+- [ ] Only one port has a VR change (`vr/patches/`); every other port needs one made
+- [ ] victory-linux-nvidia: no look hook, different pad and present code; needs porting and someone with an NVIDIA card to test
+- [ ] Newer commits of the supported port: its VR change is made for one pinned commit, and three files conflict at the port's newest
+- [ ] Separate the VR code from the port's own files so one change fits more ports
+- [ ] Other builds of the game: every address is for Xbox build 1.0.2.1 only
+
+## Stability and performance
+
+- [ ] "Host GPU device removed" ended one test run; not reproduced, cause unknown
+- [ ] Frame generation and OptiScaler NR are off in VR; whether either can work is not looked into
+- [ ] No performance measurements in VR yet: frame rate, frame times, reprojection
+- [ ] Other headsets and runtimes (SteamVR, Monado, Index, Pico): only a Quest 3 over WiVRn has been used
+
+## Code housekeeping
+
+- [ ] The test-only memory tracer (`vrwatch.rs`) and the `VICTORY_VR_TEST_*` switches are in the shipped build
+- [ ] Formatting and a full test pass over the VR files
