@@ -169,3 +169,22 @@ an instance of the game runs.
    has not been tried.
 4. Unconfirmed in the headset: interface plane placement, wide field of view while aiming, eye matching in
    `eyes` mode after the frame-clock fix.
+
+## Guns in the hand (2026-12-12, later)
+
+- The weapon used to be moved by the hand's change from the title's animation, as seen at the last skinning: a
+  frame late, and with every play of the animated hand (recoil) in it. Measured in a test run with the hand held
+  still: up to 360 mm and 168 degrees out of the drawn hand.
+- Now `set_matrix` asks `vrhands::hand_now`: the player's pose is copied, posed exactly as the skinning hooks pose
+  it, and the weapon is put in that hand by one grip (rotation and origin seen from the hand bone). The grip is the
+  way the title holds the weapon most (`held_as` counts the ways it sees); it is kept for as long as that weapon is
+  in that hand, since the title leaves the matrix alone for about a quarter of a second through a shot.
+- With a grip and an aim the wrist's goal is the controller minus the weapon's origin in the turned hand, so the
+  weapon's origin is at the controller.
+- The camera frame holds the title's own camera for a part of each update: what goes by the head's view reads
+  `vrcam::view_rows()`, not the frame.
+- The figure to watch: `vr: guns: grip: how far the weapon moved in the drawn hand` (0.4 to 0.5 mm, 0 degrees once
+  the grip has settled; still, waving `VICTORY_VR_TEST_HANDS_MOVE=0.15`, walking `VICTORY_VR_TEST_WALK=1`, firing).
+- The aim's mark (`vr::aim_mark`, `Stereo::record_mark`): where the title's camera points, seen from the head's
+  view; the middle of the interface plane is left out while it shows. `VICTORY_VR_TEST=1` compiles the headset
+  pass once, so a shader mistake shows without a headset.

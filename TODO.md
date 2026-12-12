@@ -26,18 +26,21 @@ it on.
 
 ## Guns
 
-- [ ] The crosshair is still drawn in the middle of the picture and no longer shows where shots go: hide it, or draw a dot or laser along the barrel
+- [ ] The aim mark and the hidden game crosshair are unconfirmed in the headset (the mark's place and the shader are checked in test runs, the picture itself is not)
+- [ ] The grip takes about half a second to settle when a weapon is first drawn
+- [ ] The gun's grip is verified with the pistol only; other weapons hold differently
 - [ ] Some guns do not work from the weapon wheel; which ones is not known yet
 - [ ] Two-handed grip for rifles and shotguns
 - [ ] Dual wielding, for handguns and submachine guns only
 - [ ] Left-hand weapons (the left attach point is inferred, never seen in use)
-- [ ] Bullets from the muzzle: shots follow the controller's aim ray through the game's camera and do not yet start at the muzzle
+- [ ] Bullets from the muzzle: shots go where the game's camera is steered to (the barrel's line at 25 m) and do not yet start at the muzzle
+- [ ] Recoil is now none at all in the hand; a small kick of the gun itself would look better
 - [ ] Barrel direction for every weapon (learned per weapon while aiming; only the pistol is verified)
 - [ ] Aiming down sights by bringing the gun to the eye
 - [ ] The holstered gun is shown in the hand when not aiming
-- [ ] The gun is blurred in first person in some frames
 - [ ] Reloading, weapon switching by gesture, melee, throwables
 - [ ] Picking guns up from the world with the hands
+- [ ] LARP and VODKA still have the older gun code (the gun trails the hand and shakes with recoil there): their VR changes need this fix carried over
 
 ## Menus and interface
 

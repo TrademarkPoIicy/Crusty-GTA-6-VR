@@ -891,10 +891,10 @@ index 24bd125..857317d 100644
                          write_bmp(
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..7c7c411
+index 0000000..7f85b66
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1181 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -934,7 +934,7 @@ index 0000000..7c7c411
 +    float has_depth;
 +    float2 depth_scale; // the part of the depth map that was drawn
 +    float decode;       // the frame is sRGB-encoded and the target encodes again
-+    float pad;          // 1: the interface plane, drawn with its alpha; 2: the settings menu, its colour not yet multiplied by its alpha
++    float pad;          // 1: the interface plane, drawn with its alpha (shift 1: without its middle, where the title's crosshair is); 2: the settings menu, its colour not yet multiplied by its alpha; 3: what was drawn over the window; 4: the aim's mark
 +};
 +Texture2D<float4> frame : register(t0);
 +Texture2D<float> depth : register(t1);
@@ -958,6 +958,19 @@ index 0000000..7c7c411
 +[RootSignature(RS)]
 +float4 ps(V v) : SV_Target {
 +    float2 uv = v.uv;
++    if (pad > 3.5) {
++        // The aim's mark: a ring and a point, white on a dark rim.
++        float r = length(v.uv * 2.0 - 1.0);
++        float ring = smoothstep(0.50, 0.58, r) * (1.0 - smoothstep(0.72, 0.80, r));
++        float point_ = 1.0 - smoothstep(0.12, 0.20, r);
++        float white = saturate(ring + point_);
++        float rim = 0.5 * smoothstep(0.40, 0.48, r) * (1.0 - smoothstep(0.84, 0.92, r));
++        return float4(white, white, white, max(white, rim));
++    }
++    if (pad > 0.5 && pad < 1.5 && shift > 0.5
++        && abs(v.uv.x - 0.5) < 0.02 && abs(v.uv.y - 0.5) < 0.035) {
++        return float4(0, 0, 0, 0);
++    }
 +    if (has_depth > 0.5) {
 +        // The camera pixel c that lands here: c + offset(c) = uv.
 +        float x = uv.x;
@@ -1288,6 +1301,12 @@ index 0000000..7c7c411
 +        };
 +        let constants = EyeConstants {
 +            decode: f32::from(u8::from(decode)),
++            // With the aim's mark shown the title's own crosshair is left out.
++            shift: f32::from(u8::from(
++                was.is_none()
++                    && menu.is_none()
++                    && crate::vr::aim_mark_at(width as f32 / height.max(1) as f32).is_some(),
++            )),
 +            pad: match (was, menu) {
 +                (Some(_), _) => 3.0,
 +                (None, Some(_)) => 2.0,
@@ -1362,6 +1381,69 @@ index 0000000..7c7c411
 +                    TopLeftY: y,
 +                    Width: w,
 +                    Height: h,
++                    MinDepth: 0.0,
++                    MaxDepth: 1.0,
++                }]);
++                list.RSSetScissorRects(&[RECT {
++                    left: left as i32,
++                    top: 0,
++                    right: (left + width) as i32,
++                    bottom: height as i32,
++                }]);
++                list.DrawInstanced(3, 1, 0, 0);
++            }
++        }
++        Ok(())
++    }
++}
++
++impl Stereo {
++    /// Draws the aim's mark into each half of the image: where the weapon in
++    /// the hand aims, as far out as a shot is aimed at (25 m), so each eye
++    /// sees it there. After [`Stereo::record`] on the same list and slot.
++    fn record_mark(
++        &mut self,
++        host: &Host,
++        slot: usize,
++        list: &ID3D12GraphicsCommandList,
++        (width, height): (u32, u32),
++        target: DXGI_FORMAT,
++    ) -> windows::core::Result<()> {
++        let aspect = width as f32 / height.max(1) as f32;
++        let Some([across, down]) = crate::vr::aim_mark_at(aspect) else {
++            return Ok(());
++        };
++        let pso = self.pipeline(host, target, true)?;
++        let Some(views) = self.views.get(slot) else {
++            return Ok(());
++        };
++        let constants = EyeConstants {
++            pad: 4.0,
++            ..Default::default()
++        };
++        // Each eye's picture is the camera's moved sideways by depth; at 25 m:
++        let (screen_width, _) = crate::vr::screen_size(aspect);
++        let apart = if crate::vr::depth_3d() {
++            crate::vr::eye_offset() / screen_width.max(0.01)
++                * (1.0 - crate::vr::screen_distance() / 25.0)
++        } else {
++            0.0
++        };
++        let size = height as f32 * 0.035;
++        // SAFETY: an open list with this slot's heap and the image bound by
++        // `record`, whose first two views are bound again (the mark reads
++        // neither).
++        unsafe {
++            list.SetPipelineState(&pso);
++            list.SetGraphicsRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
++            list.SetGraphicsRoot32BitConstants(0, 12, (&raw const constants).cast(), 0);
++            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
++                let x = left as f32 + (across + eye * apart) * width as f32;
++                list.RSSetViewports(&[D3D12_VIEWPORT {
++                    TopLeftX: x - size * 0.5,
++                    TopLeftY: down * height as f32 - size * 0.5,
++                    Width: size,
++                    Height: size,
 +                    MinDepth: 0.0,
 +                    MaxDepth: 1.0,
 +                }]);
@@ -1506,6 +1588,20 @@ index 0000000..7c7c411
 +        desc: &D3D12_RESOURCE_DESC,
 +        overlay: Option<(&ID3D12Resource, u32)>,
 +    ) {
++        // `VICTORY_VR_TEST=1` (a run with no headset): the pass for the
++        // headset's picture is compiled once all the same, so a mistake in
++        // it shows in such a run.
++        static TEST: std::sync::Once = std::sync::Once::new();
++        if std::env::var_os("VICTORY_VR_TEST").is_some_and(|v| v == "1") {
++            TEST.call_once(|| {
++                match compile(s!("vs"), s!("vs_5_1")).and(compile(s!("ps"), s!("ps_5_1"))) {
++                    Ok(_) => tracing::info!("vr: (test) the pass for the headset's picture compiles"),
++                    Err(e) => {
++                        tracing::warn!(error = %e, "vr: (test) the pass for the headset's picture does not compile")
++                    }
++                }
++            });
++        }
 +        if !crate::vr::enabled() {
 +            return;
 +        }
@@ -1608,6 +1704,19 @@ index 0000000..7c7c411
 +                                tracing::warn!(error = %e, "vr: the interface was not drawn into the headset's picture");
 +                            });
 +                            }
++                        }
++                        // Where the weapon in the hand aims.
++                        if let Err(e) = stereo.record_mark(
++                            self,
++                            i,
++                            &copy.list,
++                            (width, height),
++                            DXGI_FORMAT(target.format),
++                        ) {
++                            static ONCE: std::sync::Once = std::sync::Once::new();
++                            ONCE.call_once(|| {
++                                tracing::warn!(error = %e, "vr: the aim's mark was not drawn into the headset's picture");
++                            });
 +                        }
 +                        // The settings menu, while it is open.
 +                        if let Some(super::panel::VrMenu(menu, menu_w, menu_h)) =
@@ -2464,10 +2573,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..08b516e
+index 0000000..b317a0b
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1742 @@
+@@ -0,0 +1,1793 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -2921,6 +3030,40 @@ index 0000000..08b516e
 +
 +/// Half the distance between the eyes in metres, times the depth strength
 +/// (`VICTORY_VR_IPD` in metres, default 0.064; `VICTORY_VR_DEPTH`, default 1).
++/// Where the weapon in the hand aims, as the rendered camera sees it: how
++/// far right and up of the middle for each unit ahead, with the camera's
++/// vertical field of view in degrees, and when that was said.
++static AIM_MARK: Mutex<Option<([f32; 2], f32, Instant)>> = Mutex::new(None);
++
++/// Says where the weapon in the hand aims (see [`AIM_MARK`]), or with `None`
++/// that nothing aims: the headset's picture gets a mark there in place of
++/// the title's own crosshair (`VICTORY_VR_CROSSHAIR=0`: left as it is).
++pub fn aim_mark(aims: Option<[f32; 2]>, fov_degrees: f32) {
++    let on = setting("VICTORY_VR_CROSSHAIR", 1.0, 0.0..=1.0) >= 0.5;
++    *AIM_MARK.lock().unwrap_or_else(|e| e.into_inner()) = aims
++        .filter(|_| on && (10.0..=170.0).contains(&fov_degrees))
++        .map(|at| (at, fov_degrees, Instant::now()));
++}
++
++/// Where the aim's mark belongs in a picture `aspect` times as wide as it
++/// is high: across and down, each from 0 to 1.
++pub(crate) fn aim_mark_at(aspect: f32) -> Option<[f32; 2]> {
++    let (at, fov, when) = (*AIM_MARK.lock().unwrap_or_else(|e| e.into_inner()))?;
++    if when.elapsed().as_millis() > 200 {
++        return None;
++    }
++    mark_in_picture(at, fov, aspect)
++}
++
++/// A direction (right and up for each unit ahead) as a place in a picture
++/// with that vertical field of view and shape, when it is inside it.
++fn mark_in_picture(at: [f32; 2], fov_degrees: f32, aspect: f32) -> Option<[f32; 2]> {
++    let half = (fov_degrees.to_radians() * 0.5).tan();
++    let across = 0.5 + at[0] / (2.0 * half * aspect.max(0.1));
++    let down = 0.5 - at[1] / (2.0 * half);
++    ((0.0..=1.0).contains(&across) && (0.0..=1.0).contains(&down)).then_some([across, down])
++}
++
 +pub fn eye_offset() -> f32 {
 +    setting("VICTORY_VR_IPD", 0.064, 0.04..=0.08)
 +        * 0.5
@@ -4169,6 +4312,23 @@ index 0000000..08b516e
 +    use super::*;
 +
 +    #[test]
++    fn the_aim_mark_is_where_the_camera_sees_the_aim() {
++        // Straight ahead is the middle.
++        assert_eq!(
++            mark_in_picture([0.0, 0.0], 90.0, 16.0 / 9.0),
++            Some([0.5, 0.5])
++        );
++        // At the top edge of a 90 degree view (one up for one ahead) it is at the top.
++        let top = mark_in_picture([0.0, 1.0], 90.0, 1.0).expect("inside");
++        assert!((top[0] - 0.5).abs() < 1e-6 && top[1].abs() < 1e-6);
++        // To the right is across, by the picture's shape.
++        let right = mark_in_picture([0.5, 0.0], 90.0, 2.0).expect("inside");
++        assert!((right[0] - 0.625).abs() < 1e-6 && (right[1] - 0.5).abs() < 1e-6);
++        // Outside the picture there is no mark.
++        assert_eq!(mark_in_picture([3.0, 0.0], 90.0, 1.0), None);
++    }
++
++    #[test]
 +    fn heading_and_pitch_follow_the_head() {
 +        let ahead = heading_pitch(Quat::IDENTITY);
 +        assert!(ahead.0.abs() < 1e-5 && ahead.1.abs() < 1e-5);
@@ -4726,10 +4886,36 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..dd9709e 100644
+index fb24983..a1f93f7 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
-@@ -2071,6 +2071,12 @@ pub(crate) fn module() -> HleModule {
+@@ -1371,12 +1371,8 @@ impl State {
+         if one_pad {
+             #[cfg(windows)]
+             {
+-                self.fallback_base = Some(
+-                    pads.iter()
+-                        .flatten()
+-                        .copied()
+-                        .fold(base_stand_in, merged),
+-                );
++                self.fallback_base =
++                    Some(pads.iter().flatten().copied().fold(base_stand_in, merged));
+             }
+             let pad = pads.into_iter().flatten().fold(stand_in, merged);
+             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
+@@ -1622,7 +1618,9 @@ fn relative(
+     let state = hub.state();
+     let history = &state.slots[index].history;
+     let backlog = (forward && timing::enabled()).then(|| {
+-        history.back().map_or(0, |r| r.sequence.saturating_sub(reference.sequence))
++        history
++            .back()
++            .map_or(0, |r| r.sequence.saturating_sub(reference.sequence))
+     });
+     if history
+         .front()
+@@ -2071,6 +2069,12 @@ pub(crate) fn module() -> HleModule {
      }
  }
  
@@ -4742,7 +4928,36 @@ index fb24983..dd9709e 100644
  /// Host input: XInput pads, the keyboard while our process has focus.
  #[cfg(windows)]
  mod host {
-@@ -2301,8 +2307,221 @@ mod host {
+@@ -2148,16 +2152,18 @@ mod host {
+         STARTED.call_once(|| {
+             let _ = std::thread::Builder::new()
+                 .name("victory-xinput-probe".into())
+-                .spawn(|| loop {
+-                    std::thread::sleep(EMPTY_SLOT_RECHECK);
+-                    for (slot, connected) in XINPUT_CONNECTED.iter().enumerate() {
+-                        if connected.load(Ordering::Relaxed) {
+-                            continue;
+-                        }
+-                        let mut state = XINPUT_STATE::default();
+-                        // SAFETY: room for the state.
+-                        if unsafe { XInputGetState(slot as u32, &mut state) } == 0 {
+-                            connected.store(true, Ordering::Release);
++                .spawn(|| {
++                    loop {
++                        std::thread::sleep(EMPTY_SLOT_RECHECK);
++                        for (slot, connected) in XINPUT_CONNECTED.iter().enumerate() {
++                            if connected.load(Ordering::Relaxed) {
++                                continue;
++                            }
++                            let mut state = XINPUT_STATE::default();
++                            // SAFETY: room for the state.
++                            if unsafe { XInputGetState(slot as u32, &mut state) } == 0 {
++                                connected.store(true, Ordering::Release);
++                            }
+                         }
+                     }
+                 });
+@@ -2301,8 +2307,246 @@ mod host {
          }
      }
  
@@ -4761,7 +4976,11 @@ index fb24983..dd9709e 100644
 +        });
 +        if TEST_AIM.is_none() && crate::vrcam::test_crouch() {
 +            return Some(PadState {
-+                buttons: if crate::vrcam::crouch_pressed() { LEFT_STICK } else { 0 },
++                buttons: if crate::vrcam::crouch_pressed() {
++                    LEFT_STICK
++                } else {
++                    0
++                },
 +                ..PadState::default()
 +            });
 +        }
@@ -4769,7 +4988,16 @@ index fb24983..dd9709e 100644
 +            crate::vrguns::AIMING.store(true, Ordering::Relaxed);
 +            static BEGAN: std::sync::LazyLock<std::time::Instant> =
 +                std::sync::LazyLock::new(std::time::Instant::now);
++            // `VICTORY_VR_TEST_WALK=1`: the left stick is pushed ahead too.
++            static WALK: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
++                if std::env::var_os("VICTORY_VR_TEST_WALK").is_some_and(|v| v == "1") {
++                    1.0
++                } else {
++                    0.0
++                }
++            });
 +            return Some(PadState {
++                left_y: *WALK,
 +                left_trigger: 1.0,
 +                right_trigger: if fire && BEGAN.elapsed().as_secs() % 2 == 1 {
 +                    1.0
@@ -4826,7 +5054,10 @@ index fb24983..dd9709e 100644
 +            (vr.right_grip > 0.5, RIGHT_SHOULDER),
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
-+            (vr.left_stick_click || crate::vrcam::crouch_pressed(), LEFT_STICK),
++            (
++                vr.left_stick_click || crate::vrcam::crouch_pressed(),
++                LEFT_STICK,
++            ),
 +            // The controllers have no D-pad: while the right grip is held
 +            // the left stick is one (and does not move the player). The grip
 +            // is the right shoulder, so grip with stick down is also
@@ -4850,8 +5081,7 @@ index fb24983..dd9709e 100644
 +        })
 +    }
 +
-+    static XINPUT_ORIGINAL: std::sync::atomic::AtomicUsize =
-+        std::sync::atomic::AtomicUsize::new(0);
++    static XINPUT_ORIGINAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 +
 +    /// XInput's own `XInputGetState`, with the headset's controllers in the
 +    /// first pad: what else in the process reads XInput itself (Menyoo, for
@@ -4898,7 +5128,11 @@ index fb24983..dd9709e 100644
 +        let trigger = |held: u8, vr: f32| held.max((vr.clamp(0.0, 1.0) * 255.0) as u8);
 +        let stick = |held: i16, vr: f32| {
 +            let vr = (vr.clamp(-1.0, 1.0) * 32767.0) as i16;
-+            if vr.unsigned_abs() > held.unsigned_abs() { vr } else { held }
++            if vr.unsigned_abs() > held.unsigned_abs() {
++                vr
++            } else {
++                held
++            }
 +        };
 +        pad.bLeftTrigger = trigger(pad.bLeftTrigger, vr.left_trigger);
 +        pad.bRightTrigger = trigger(pad.bRightTrigger, vr.right_trigger);
@@ -4932,7 +5166,11 @@ index fb24983..dd9709e 100644
 +        // Or, in the build of it that is loaded beside Menyoo: `push rbp`;
 +        // `sub rsp, 30h`.
 +        const FRAME: [u8; 5] = [0x55, 0x48, 0x83, 0xec, 0x30];
-+        let entry: &[u8] = if found.starts_with(&FRAME) { &FRAME } else { &HOT_PATCH };
++        let entry: &[u8] = if found.starts_with(&FRAME) {
++            &FRAME
++        } else {
++            &HOT_PATCH
++        };
 +        if !found.starts_with(entry) {
 +            tracing::warn!(
 +                ?found,
@@ -4952,7 +5190,9 @@ index fb24983..dd9709e 100644
 +            )
 +        } {
 +            Ok(()) => tracing::info!("vr: the headset's controllers are XInput's first pad too"),
-+            Err(e) => tracing::warn!(error = %e, "vr: XInput not hooked; Menyoo will not see the headset's controllers"),
++            Err(e) => {
++                tracing::warn!(error = %e, "vr: XInput not hooked; Menyoo will not see the headset's controllers")
++            }
 +        }
 +    }
 +
@@ -4964,7 +5204,7 @@ index fb24983..dd9709e 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2530,24 @@ mod host {
+@@ -2311,13 +2555,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -4992,6 +5232,230 @@ index fb24983..dd9709e 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
+@@ -2592,7 +2847,10 @@ mod host {
+         let mut held = Vec::new();
+         if let Some(path) = &*FILE {
+             let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
+-            if from.0.is_none_or(|at| at.elapsed() >= Duration::from_millis(30)) {
++            if from
++                .0
++                .is_none_or(|at| at.elapsed() >= Duration::from_millis(30))
++            {
+                 from.0 = Some(Instant::now());
+                 from.1 = std::fs::read_to_string(path)
+                     .unwrap_or_default()
+diff --git a/crates/victory-hle/src/modules/gameinput/mouse.rs b/crates/victory-hle/src/modules/gameinput/mouse.rs
+index 6079c2d..54c2745 100644
+--- a/crates/victory-hle/src/modules/gameinput/mouse.rs
++++ b/crates/victory-hle/src/modules/gameinput/mouse.rs
+@@ -347,10 +347,7 @@ impl WheelStick {
+             let t = ((clamped - Self::DEAD_ZONE) / (1.0 - Self::DEAD_ZONE)).clamp(0.0, 1.0);
+             let mag = Self::OUT_MIN + (1.0 - Self::OUT_MIN) * t;
+             let k = mag / len;
+-            (
+-                (self.x * k).clamp(-1.0, 1.0),
+-                (self.y * k).clamp(-1.0, 1.0),
+-            )
++            ((self.x * k).clamp(-1.0, 1.0), (self.y * k).clamp(-1.0, 1.0))
+         }
+     }
+ }
+@@ -508,10 +505,7 @@ fn recenter(center: POINT) -> POINT {
+ }
+ 
+ fn acquire(hwnd: HWND) {
+-    if !WANTED.load(Relaxed)
+-        || victory_core::menu::is_open()
+-        || crate::mapmouse::active_full()
+-    {
++    if !WANTED.load(Relaxed) || victory_core::menu::is_open() || crate::mapmouse::active_full() {
+         return;
+     }
+     // SAFETY: queries of the foreground and the supplied window.
+@@ -1257,9 +1251,10 @@ pub(super) fn sample_for_frame(base: PadState) -> PadState {
+     if window.is_null() || unsafe { wm::GetForegroundWindow() } != window {
+         return base;
+     }
+-    let stick = state
+-        .motion
+-        .sample_frame(Instant::now(), camera_look_sensitivity(), look_invert_y());
++    let stick =
++        state
++            .motion
++            .sample_frame(Instant::now(), camera_look_sensitivity(), look_invert_y());
+     let native = native_input();
+     let in_menu = native && victory_loader::keyboard_events::IN_MENU.load(Relaxed);
+     let in_map = native && victory_loader::keyboard_events::IN_MAP.load(Relaxed);
+@@ -1332,11 +1327,41 @@ mod tests {
+ 
+         // Direct 1:1 mouse camera, right-stick drag, and full map mouse suppress
+         // emulated stick overlay so camera / map never double-turn.
+-        let direct = apply_stick_with(idle, [0.80, -0.40], true, false, false, false, true, false, false);
++        let direct = apply_stick_with(
++            idle,
++            [0.80, -0.40],
++            true,
++            false,
++            false,
++            false,
++            true,
++            false,
++            false,
++        );
+         assert_eq!((direct.right_x, direct.right_y), (0.0, 0.0));
+-        let drag = apply_stick_with(idle, [0.80, -0.40], true, false, false, false, false, true, false);
++        let drag = apply_stick_with(
++            idle,
++            [0.80, -0.40],
++            true,
++            false,
++            false,
++            false,
++            false,
++            true,
++            false,
++        );
+         assert_eq!((drag.right_x, drag.right_y), (0.0, 0.0));
+-        let map_full = apply_stick_with(idle, [0.80, -0.40], true, true, true, false, false, false, true);
++        let map_full = apply_stick_with(
++            idle,
++            [0.80, -0.40],
++            true,
++            true,
++            true,
++            false,
++            false,
++            false,
++            true,
++        );
+         assert_eq!((map_full.left_x, map_full.left_y), (0.0, 0.0));
+     }
+ 
+diff --git a/crates/victory-hle/src/modules/gameinput/prompts.rs b/crates/victory-hle/src/modules/gameinput/prompts.rs
+index a2f316a..52e6fcc 100644
+--- a/crates/victory-hle/src/modules/gameinput/prompts.rs
++++ b/crates/victory-hle/src/modules/gameinput/prompts.rs
+@@ -47,10 +47,10 @@ impl KeyLayout {
+             Self::Native => Some(match control {
+                 C::Menu => VK_ESCAPE,
+                 C::View => b'V',
+-                C::A => 0x20,          // Space
+-                C::B => VK_BACK,       // Bksp
+-                C::X => b'R',          // R
+-                C::Y => b'F',          // F
++                C::A => 0x20,    // Space
++                C::B => VK_BACK, // Bksp
++                C::X => b'R',    // R
++                C::Y => b'F',    // F
+                 C::Up => VK_UP,
+                 C::Down => VK_DOWN,
+                 C::Left => VK_LEFT,
+@@ -73,10 +73,10 @@ impl KeyLayout {
+             Self::PcPad => Some(match control {
+                 C::Menu => VK_ESCAPE,
+                 C::View => b'V',
+-                C::A => 0x10,          // Shift
+-                C::B => b'R',          // R
+-                C::X => 0x20,          // Space
+-                C::Y => b'F',          // F
++                C::A => 0x10, // Shift
++                C::B => b'R', // R
++                C::X => 0x20, // Space
++                C::Y => b'F', // F
+                 C::Up => VK_UP,
+                 C::Down => VK_DOWN,
+                 C::Left => VK_LEFT,
+@@ -168,8 +168,7 @@ fn configured_style() -> Option<Style> {
+     *STYLE.get_or_init(|| {
+         let value = std::env::var("VICTORY_PROMPTS").unwrap_or_default();
+         let layout = KeyLayout::active();
+-        let sony_env = std::env::var("VICTORY_DUALSENSE")
+-            .is_ok_and(|v| super::parse_env_flag(&v))
++        let sony_env = std::env::var("VICTORY_DUALSENSE").is_ok_and(|v| super::parse_env_flag(&v))
+             || std::env::var("VICTORY_DUALSHOCK").is_ok_and(|v| super::parse_env_flag(&v));
+         let trimmed = value.trim().to_ascii_lowercase();
+         let is_auto = matches!(trimmed.as_str(), "" | "auto");
+@@ -1034,9 +1033,7 @@ mod tests {
+         // while right stick click (icon 25 -> C) IS redrawn.
+         for layout in [KeyLayout::Native, KeyLayout::PcPad] {
+             let redrawn = key_caps_for(layout, &icon_movie(&known_icons()), &square).unwrap();
+-            redrawn_only(&redrawn, |id| {
+-                !matches!(id / 100, 21..=24 | 26..=29 | 59)
+-            });
++            redrawn_only(&redrawn, |id| !matches!(id / 100, 21..=24 | 26..=29 | 59));
+         }
+     }
+ 
+diff --git a/crates/victory-hle/src/modules/gameinput/prompts/font.rs b/crates/victory-hle/src/modules/gameinput/prompts/font.rs
+index 090a529..25969ff 100644
+--- a/crates/victory-hle/src/modules/gameinput/prompts/font.rs
++++ b/crates/victory-hle/src/modules/gameinput/prompts/font.rs
+@@ -284,8 +284,19 @@ mod tests {
+             .collect();
+         characters.extend(
+             [
+-                "LMB", "RMB", "MMB", "Space", "Shift", "Ctrl", "Alt", "Caps", "Esc", "Tab", "Bksp",
+-                "Enter", "0123456789",
++                "LMB",
++                "RMB",
++                "MMB",
++                "Space",
++                "Shift",
++                "Ctrl",
++                "Alt",
++                "Caps",
++                "Esc",
++                "Tab",
++                "Bksp",
++                "Enter",
++                "0123456789",
+             ]
+             .into_iter()
+             .flat_map(str::chars),
+diff --git a/crates/victory-hle/src/modules/gameinput/timing.rs b/crates/victory-hle/src/modules/gameinput/timing.rs
+index 33b38e3..7bf3afe 100644
+--- a/crates/victory-hle/src/modules/gameinput/timing.rs
++++ b/crates/victory-hle/src/modules/gameinput/timing.rs
+@@ -76,7 +76,9 @@ pub(super) fn enabled() -> bool {
+ 
+ pub(super) fn record(now: u64, update: impl FnOnce(&mut Probe)) -> Option<Window> {
+     static PROBE: LazyLock<Mutex<Probe>> = LazyLock::new(|| Mutex::new(Probe::default()));
+-    let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++    let mut probe = PROBE
++        .lock()
++        .unwrap_or_else(std::sync::PoisonError::into_inner);
+     update(&mut probe);
+     probe.report(now)
+ }
+@@ -98,12 +100,22 @@ mod tests {
+         probe.next(2);
+         assert!(probe.report(999_999).is_none());
+         let w = probe.report(1_000_000).unwrap();
+-        assert_eq!(w, Window {
+-            polls: 2, max_poll_gap_us: 200, max_source_us: 20,
+-            max_publish_us: 40, max_callback_us: 80,
+-            current_calls: 2, max_current_gap_us: 230, max_current_wait_us: 50,
+-            max_poll_age_us: 290, next_calls: 2, max_next_backlog: 7,
+-        });
++        assert_eq!(
++            w,
++            Window {
++                polls: 2,
++                max_poll_gap_us: 200,
++                max_source_us: 20,
++                max_publish_us: 40,
++                max_callback_us: 80,
++                current_calls: 2,
++                max_current_gap_us: 230,
++                max_current_wait_us: 50,
++                max_poll_age_us: 290,
++                next_calls: 2,
++                max_next_backlog: 7,
++            }
++        );
+         assert!(probe.report(1_999_999).is_none());
+         assert_eq!(probe.report(2_000_000), Some(Window::default()));
+     }
 diff --git a/crates/victory-hle/src/mousehook.rs b/crates/victory-hle/src/mousehook.rs
 index 670c377..2186c99 100644
 --- a/crates/victory-hle/src/mousehook.rs
@@ -5190,10 +5654,10 @@ index 670c377..2186c99 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..b7b8bad
+index 0000000..ae204d7
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1045 @@
+@@ -0,0 +1,1096 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -5840,9 +6304,56 @@ index 0000000..b7b8bad
 +        }
 +    }
 +    *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = rows[1];
++    *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((rows, now));
 +    // The frame drawn from these rows is shown where this head looked.
 +    if let Some(tracked) = victory_gpu::vr::head() {
 +        victory_gpu::vr::view_applied(&tracked);
++    }
++    // The mark for where the weapon in the hand aims: where the title's
++    // camera points (a shot goes to what that looks at), as this view sees
++    // it; until that is known, along the barrel.
++    let aim = victory_gpu::vr::aims()[1].or_else(|| {
++        (*TEST_RUN).then(|| victory_vr::math::Pose {
++            pos: Vec3::new(0.2, -0.3, -0.4),
++            rot: test_aim_turn(),
++        })
++    });
++    let armed = crate::vrguns::armed();
++    let seen = |v: Vec3| -> [f32; 3] {
++        std::array::from_fn(|i| rows[0][i] * v.x + rows[2][i] * v.y - rows[1][i] * v.z)
++    };
++    let aimed = title_forward().or_else(|| {
++        let aim = aim?;
++        let (barrel, muzzle) = (
++            seen(aim.rot.rotate(Vec3::new(0.0, 0.0, -1.0))),
++            seen(aim.pos),
++        );
++        Some(std::array::from_fn(|i| muzzle[i] + barrel[i] * 25.0))
++    });
++    let mark = aimed.filter(|_| armed).and_then(|to| {
++        let along = |row: [f32; 3]| (0..3).map(|i| row[i] * to[i]).sum::<f32>();
++        let ahead = along(rows[1]);
++        (ahead > 0.05).then(|| [along(rows[0]) / ahead, along(rows[2]) / ahead])
++    });
++    // The field of view the picture is drawn with (the frame's own is the
++    // title's until it is set again further on).
++    let fov = match game_fov() {
++        fov if fov > 0.0 => fov,
++        _ => read_floats::<1>(frame + CAM_FOV).map_or(0.0, |[fov]| fov),
++    };
++    victory_gpu::vr::aim_mark(mark, fov);
++    {
++        static SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
++        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
++        if armed && said.is_none_or(|at| at.elapsed().as_secs() >= 2) {
++            *said = Some(now);
++            tracing::info!(
++                right_and_up_for_one_ahead = ?mark,
++                degrees_right_up = ?mark.map(|[x, y]| (x.atan().to_degrees(), y.atan().to_degrees())),
++                field_of_view = fov,
++                "vr: aim: mark: where the weapon aims, as the view sees it"
++            );
++        }
 +    }
 +    let four = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
 +    if ours {
@@ -5851,17 +6362,7 @@ index 0000000..b7b8bad
 +    }
 +    // Where the title's camera is to point.
 +    let mut wanted = heading_pitch(rows[1]);
-+    let aim = victory_gpu::vr::aims()[1].or_else(|| {
-+        (*TEST_RUN).then(|| victory_vr::math::Pose {
-+            pos: Vec3::new(0.2, -0.3, -0.4),
-+            rot: test_aim_turn(),
-+        })
-+    });
-+    let armed = crate::vrguns::armed();
 +    if armed && let Some(aim) = aim {
-+        let seen = |v: Vec3| -> [f32; 3] {
-+            std::array::from_fn(|i| rows[0][i] * v.x + rows[2][i] * v.y - rows[1][i] * v.z)
-+        };
 +        let barrel = seen(aim.rot.rotate(Vec3::new(0.0, 0.0, -1.0)));
 +        let muzzle = seen(aim.pos);
 +        let eyes = *PLACED.lock().unwrap_or_else(|e| e.into_inner());
@@ -5897,6 +6398,20 @@ index 0000000..b7b8bad
 +    (*TITLE_FORWARD.lock().unwrap_or_else(|e| e.into_inner()))
 +        .filter(|(_, at)| at.elapsed().as_millis() < 150)
 +        .map(|(forward, _)| forward)
++}
++
++/// The view last written into the rendered camera frame (its right, forward
++/// and up), and when.
++static VIEW: std::sync::Mutex<Option<([[f32; 3]; 3], std::time::Instant)>> =
++    std::sync::Mutex::new(None);
++
++/// The head's view as it was last written into the rendered camera frame:
++/// its right, forward and up. The frame itself holds the title's own camera
++/// for a part of each update, so what goes by the head's view reads it here.
++pub(crate) fn view_rows() -> Option<[[f32; 3]; 3]> {
++    (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))
++        .filter(|(_, at)| at.elapsed().as_millis() < 300)
++        .map(|(rows, _)| rows)
 +}
 +
 +/// The forward last written into the rendered camera frame.
@@ -6241,10 +6756,10 @@ index 0000000..b7b8bad
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..0532ede
+index 0000000..8331eb7
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,794 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -6270,40 +6785,97 @@ index 0000000..0532ede
 +const SET_MATRIX_ENTRY: [u8; 9] = [0xc5, 0xfc, 0x10, 0x02, 0xc5, 0xfc, 0x10, 0x4a, 0x20];
 +static SET_MATRIX_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 +
-+/// Where the title had a hand and where it is drawn, in the world, and how
-+/// it was turned between the two; and when that was worked out.
++/// The grip: for each hand, how the weapon in it sits in the hand bone as
++/// the title's animation holds it (the weapon's rotation and its origin, seen
++/// from the bone). The title holds a weapon a little differently for moments
++/// (a shot's recoil, a reload), so each way it was seen held is counted and
++/// the one seen most is the grip: the weapon then stays as it is in the hand
++/// through those moments.
 +#[derive(Clone, Copy)]
-+struct Moved {
-+    from: Vec3,
-+    to: Vec3,
-+    turn: Quat,
-+    /// How the ped stands in the world, and the hand bone's rotation in
-+    /// the ped as the title animated it.
-+    ped: Quat,
-+    was: Quat,
++struct Hold {
++    lie: Quat,
++    place: Vec3,
++    seen: u32,
++}
++struct Held {
++    object: usize,
++    holds: Vec<Hold>,
++    /// The one seen most.
++    grip: (Quat, Vec3),
 +    at: std::time::Instant,
 +}
++static LIE: Mutex<[Option<Held>; 2]> = Mutex::new([None, None]);
 +
-+/// For each hand, how the weapon in it lies in the hand bone (the weapon's
-+/// rotation seen from the bone, as the title's animation holds it), and when
-+/// that was last seen.
-+static LIE: Mutex<[Option<(Quat, std::time::Instant)>; 2]> = Mutex::new([None, None]);
-+
-+/// How the weapon in the left (0) or right (1) hand lies in the hand bone,
-+/// while there is one.
-+pub(crate) fn lie_in_hand(hand: usize) -> Option<Quat> {
-+    let lie = LIE.lock().unwrap_or_else(|e| e.into_inner())[hand]?;
-+    (lie.1.elapsed().as_millis() < 250).then_some(lie.0)
++/// How the weapon in the left (0) or right (1) hand sits in the hand bone
++/// (its rotation and its origin there), while there is one.
++pub(crate) fn lie_in_hand(hand: usize) -> Option<(Quat, Vec3)> {
++    let kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
++    let held = kept[hand].as_ref()?;
++    // For as long as that weapon is carried in that hand: the title leaves
++    // its matrix alone for moments (through a shot), and the grip holds
++    // through those.
++    (held.object == CARRIED[hand].load(Ordering::Relaxed) && held.at.elapsed().as_secs() < 5)
++        .then_some(held.grip)
 +}
-+static HANDS: Mutex<[Option<Moved>; 2]> = Mutex::new([None, None]);
++
++/// Counts one more sight of the weapon `object` held this way in `hand`, and
++/// gives the grip.
++fn held_as(hand: usize, object: usize, lie: Quat, place: Vec3) -> (Quat, Vec3) {
++    let mut kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
++    let now = std::time::Instant::now();
++    if !kept[hand].as_ref().is_some_and(|h| h.object == object) {
++        kept[hand] = Some(Held {
++            object,
++            holds: Vec::new(),
++            grip: (lie, place),
++            at: now,
++        });
++    }
++    let held = kept[hand].as_mut().expect("just made");
++    held.at = now;
++    let same = |hold: &Hold| {
++        let between = hold.lie.inverse().after(lie).normalized();
++        let degrees = (2.0 * between.w.abs().min(1.0).acos()).to_degrees();
++        degrees < 4.0 && (place - hold.place).length() < 0.015
++    };
++    match held.holds.iter_mut().find(|hold| same(hold)) {
++        // Counted up to a few seconds' worth, so another stance held for
++        // long does become the grip.
++        Some(hold) => hold.seen = (hold.seen + 1).min(2000),
++        None => {
++            // The least seen makes room.
++            if held.holds.len() >= 8
++                && let Some(least) = (0..held.holds.len()).min_by_key(|&i| held.holds[i].seen)
++            {
++                held.holds.swap_remove(least);
++            }
++            held.holds.push(Hold {
++                lie,
++                place,
++                seen: 1,
++            });
++        }
++    }
++    if let Some(most) = held.holds.iter().max_by_key(|hold| hold.seen) {
++        // Kept until another way is clearly seen more.
++        let current = held
++            .holds
++            .iter()
++            .find(|hold| hold.lie == held.grip.0 && hold.place == held.grip.1)
++            .map_or(0, |hold| hold.seen);
++        if most.seen > current + current / 2 + 30 || current == 0 {
++            held.grip = (most.lie, most.place);
++        }
++    }
++    held.grip
++}
++
 +/// Weapon matrices moved with a hand lately.
 +static CARRIED_WITH: AtomicU32 = AtomicU32::new(0);
 +
 +/// Whether a weapon is in the player's right hand, moved with it.
 +pub(crate) fn armed() -> bool {
-+    CARRIED[1].load(Ordering::Relaxed) != 0
-+        && HANDS.lock().unwrap_or_else(|e| e.into_inner())[1]
-+            .is_some_and(|h| h.at.elapsed().as_millis() < 250)
++    CARRIED[1].load(Ordering::Relaxed) != 0 && lie_in_hand(1).is_some()
 +}
 +
 +/// For each hand's weapon (the object), the axis of its model the barrel
@@ -6321,18 +6893,110 @@ index 0000000..0532ede
 +        .map_or(Vec3::new(1.0, 0.0, 0.0), |(_, axis)| axis)
 +}
 +
-+/// The left (0) or right (1) hand is drawn at `to` instead of `from`, turned by `turn`.
-+pub(crate) fn hand_moved(hand: usize, from: Vec3, to: Vec3, turn: Quat, (ped, was): (Quat, Quat)) {
-+    {
-+        let mut hands = HANDS.lock().unwrap_or_else(|e| e.into_inner());
-+        hands[hand] = Some(Moved {
-+            from,
-+            to,
-+            turn,
-+            ped,
-+            was,
-+            at: std::time::Instant::now(),
-+        });
++/// How steadily a hand's weapon sits in the hand as both are drawn: the
++/// weapon's place and rotation seen from the drawn hand bone, its slow
++/// average, and how far from that average it was lately.
++#[derive(Clone, Copy)]
++struct Grip {
++    place: Vec3,
++    turn: Quat,
++    samples: u32,
++    worst_mm: f32,
++    sum_mm: f32,
++    worst_degrees: f32,
++    said: std::time::Instant,
++}
++static GRIP: Mutex<[Option<Grip>; 2]> = Mutex::new([None, None]);
++/// What became of the title's matrices for a hand's weapon lately: put in
++/// the drawn hand, left as the title had them for want of the hand, left
++/// because the weapon was not in the hand; and the last put there (place
++/// and rotation in the world).
++static PUT: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
++static LAST_PUT: Mutex<Option<(Vec3, Quat)>> = Mutex::new(None);
++/// The longest the title went without setting a carried weapon's matrix lately, in ms.
++static GAP_MS: AtomicU32 = AtomicU32::new(0);
++
++/// The left (0) or right (1) hand is drawn at `at`, turned `turned`, in the
++/// world: where the weapon in it is from there goes into the grip's figures.
++pub(crate) fn grip_seen(hand: usize, at: Vec3, turned: Quat) {
++    let object = CARRIED[hand].load(Ordering::Relaxed);
++    if object == 0 {
++        return;
++    }
++    let (Some(rows), Some([x, y, z])) = (
++        cam::read_floats::<12>(object + cam::PED_MATRIX),
++        cam::entity_position(object),
++    ) else {
++        return;
++    };
++    let row = |r: usize| Vec3::new(rows[r * 4], rows[r * 4 + 1], rows[r * 4 + 2]);
++    let weapon = Quat::from_axes(row(0), row(1), row(2));
++    let place = turned.inverse().rotate(Vec3::new(x, y, z) - at);
++    let turn = turned.inverse().after(weapon).normalized();
++    if place.length() > 0.6 {
++        return; // Not in the hand: holstered, or on its way.
++    }
++    let mut grips = GRIP.lock().unwrap_or_else(|e| e.into_inner());
++    let grip = grips[hand].get_or_insert(Grip {
++        place,
++        turn,
++        samples: 0,
++        worst_mm: 0.0,
++        sum_mm: 0.0,
++        worst_degrees: 0.0,
++        said: std::time::Instant::now(),
++    });
++    let off = (place - grip.place).length() * 1000.0;
++    let between = grip.turn.inverse().after(turn).normalized();
++    let degrees = (2.0 * between.w.abs().min(1.0).acos()).to_degrees();
++    if degrees > 20.0 {
++        static SAID: AtomicU32 = AtomicU32::new(0);
++        if SAID.fetch_add(1, Ordering::Relaxed) < 12 {
++            let put = *LAST_PUT.lock().unwrap_or_else(|e| e.into_inner());
++            tracing::info!(
++                hand,
++                how = crate::vrhands::HOW.load(Ordering::Relaxed),
++                off_mm = off,
++                degrees,
++                weapon_at = ?[x, y, z],
++                weapon_turned = ?[weapon.x, weapon.y, weapon.z, weapon.w],
++                last_put_at = ?put.map(|(p, _)| [p.x, p.y, p.z]),
++                last_put_turned = ?put.map(|(_, q)| [q.x, q.y, q.z, q.w]),
++                hand_at = ?[at.x, at.y, at.z],
++                hand_turned = ?[turned.x, turned.y, turned.z, turned.w],
++                holds = ?LIE.lock().unwrap_or_else(|e| e.into_inner())[hand].as_ref().map(|h| (
++                    h.holds.iter().map(|x| (x.seen, [x.place.x, x.place.y, x.place.z])).collect::<Vec<_>>(),
++                    [h.grip.1.x, h.grip.1.y, h.grip.1.z],
++                )),
++                "vr: guns: grip: the weapon is out of the drawn hand"
++            );
++        }
++    }
++    grip.samples += 1;
++    grip.worst_mm = grip.worst_mm.max(off);
++    grip.sum_mm += off;
++    grip.worst_degrees = grip.worst_degrees.max(degrees);
++    // The slow average the next samples are held against.
++    grip.place = grip.place + (place - grip.place) * 0.05;
++    if degrees > 20.0 {
++        grip.turn = turn;
++    }
++    if grip.said.elapsed().as_secs() >= 2 {
++        tracing::info!(
++            hand,
++            samples = grip.samples,
++            worst_mm = format_args!("{:.1}", grip.worst_mm),
++            mean_mm = format_args!("{:.1}", grip.sum_mm / grip.samples.max(1) as f32),
++            worst_degrees = format_args!("{:.1}", grip.worst_degrees),
++            weapon_from_hand = ?[place.x, place.y, place.z],
++            put_in_hand = PUT[0].swap(0, Ordering::Relaxed),
++            longest_gap_ms = GAP_MS.swap(0, Ordering::Relaxed),
++            left_no_hand = PUT[1].swap(0, Ordering::Relaxed),
++            left_not_in_hand = PUT[2].swap(0, Ordering::Relaxed),
++            "vr: guns: grip: how far the weapon moved in the drawn hand, last 2 s"
++        );
++        (grip.samples, grip.worst_mm, grip.sum_mm, grip.worst_degrees) = (0, 0.0, 0.0, 0.0);
++        grip.said = std::time::Instant::now();
 +    }
 +}
 +
@@ -6351,70 +7015,91 @@ index 0000000..0532ede
 +    };
 +    // SAFETY: the matrix the title is about to copy.
 +    let mut m = unsafe { matrix.read_unaligned() };
-+    let moved = Some(HANDS.lock().unwrap_or_else(|e| e.into_inner())).and_then(|hands| {
-+        let raw = [
-+            m[12].to_bits(),
-+            m[13].to_bits(),
-+            m[14].to_bits(),
-+            m[15].to_bits(),
-+        ];
-+        let [x, y, z] = cam::unpack(raw);
-+        let at = Vec3::new(x, y, z);
-+        // While it is in that hand (not on its way to or from a holster).
-+        hands[which]
-+            .filter(|h| h.at.elapsed().as_millis() < 250 && (h.from - at).length() < 0.35)
-+            .map(|h| (h, at))
-+    });
-+    let Some((hand, at)) = moved else {
++    let row = |r: usize| Vec3::new(m[r * 4], m[r * 4 + 1], m[r * 4 + 2]);
++    let lengths = [row(0).length(), row(1).length(), row(2).length()];
++    // The hand now: as the title's animation has it, which this matrix was
++    // made from, and as it is drawn in this frame.
++    let Some(hand) =
++        crate::vrhands::hand_now(which).filter(|_| lengths.iter().all(|l| (0.9..=1.1).contains(l)))
++    else {
++        PUT[1].fetch_add(1, Ordering::Relaxed);
 +        return original(entity, matrix, tell);
 +    };
-+    // How the weapon lies in the hand as the title holds it: its rotation
-+    // in the ped, seen from the hand bone.
-+    let row = |r: usize| Vec3::new(m[r * 4], m[r * 4 + 1], m[r * 4 + 2]);
-+    if (0..3).all(|r| (0.9..=1.1).contains(&row(r).length())) {
-+        // While the title aims the weapon its barrel points where the
-+        // title's camera does: the model's axis nearest to that is the barrel's.
-+        if AIMING.load(Ordering::Relaxed)
-+            && let Some([x, y, z]) = cam::title_forward()
-+        {
-+            let ahead = Vec3::new(x, y, z);
-+            let along = [ahead.dot(row(0)), ahead.dot(row(1)), ahead.dot(row(2))];
-+            let most = (0..3)
-+                .max_by(|&a, &b| along[a].abs().total_cmp(&along[b].abs()))
-+                .unwrap_or(0);
-+            if along[most].abs() > 0.9 {
-+                let mut axis = [0f32; 3];
-+                axis[most] = along[most].signum();
-+                let axis = Vec3::new(axis[0], axis[1], axis[2]);
-+                let mut barrel = BARREL.lock().unwrap_or_else(|e| e.into_inner());
-+                if barrel[which] != Some((entity, axis)) {
-+                    barrel[which] = Some((entity, axis));
-+                    tracing::info!(
-+                        hand = which,
-+                        object = format_args!("{entity:#x}"),
-+                        barrel_along = ?axis,
-+                        "vr: guns: the weapon in the hand and the way its barrel lies in its model"
-+                    );
-+                }
++    let [x, y, z] = cam::unpack([
++        m[12].to_bits(),
++        m[13].to_bits(),
++        m[14].to_bits(),
++        m[15].to_bits(),
++    ]);
++    let at = Vec3::new(x, y, z);
++    let [right, forward, up] = hand.axes;
++    let ped = Quat::from_axes(right, forward, up);
++    let in_ped = |world: Vec3| Vec3::new(world.dot(right), world.dot(forward), world.dot(up));
++    let in_world = |p: Vec3| hand.origin + right * p.x + forward * p.y + up * p.z;
++    let (animated_at, animated) = hand.animated;
++    // While it is in that hand (not on its way to or from a holster).
++    let from_hand = in_ped(at - hand.origin) - animated_at;
++    if from_hand.length() > 0.35 {
++        PUT[2].fetch_add(1, Ordering::Relaxed);
++        return original(entity, matrix, tell);
++    }
++    let weapon = Quat::from_axes(row(0), row(1), row(2));
++    // While the title aims the weapon its barrel points where the title's
++    // camera does: the model's axis nearest to that is the barrel's.
++    if AIMING.load(Ordering::Relaxed)
++        && let Some([x, y, z]) = cam::title_forward()
++    {
++        let ahead = Vec3::new(x, y, z);
++        let along = [ahead.dot(row(0)), ahead.dot(row(1)), ahead.dot(row(2))];
++        let most = (0..3)
++            .max_by(|&a, &b| along[a].abs().total_cmp(&along[b].abs()))
++            .unwrap_or(0);
++        if along[most].abs() > 0.9 {
++            let mut axis = [0f32; 3];
++            axis[most] = along[most].signum();
++            let axis = Vec3::new(axis[0], axis[1], axis[2]);
++            let mut barrel = BARREL.lock().unwrap_or_else(|e| e.into_inner());
++            if barrel[which] != Some((entity, axis)) {
++                barrel[which] = Some((entity, axis));
++                tracing::info!(
++                    hand = which,
++                    object = format_args!("{entity:#x}"),
++                    barrel_along = ?axis,
++                    "vr: guns: the weapon in the hand and the way its barrel lies in its model"
++                );
 +            }
 +        }
-+        let mut lie = LIE.lock().unwrap_or_else(|e| e.into_inner());
-+        let weapon = Quat::from_axes(row(0), row(1), row(2));
-+        lie[which] = Some((
-+            hand.was
-+                .inverse()
-+                .after(hand.ped.inverse().after(weapon))
-+                .normalized(),
-+            std::time::Instant::now(),
-+        ));
 +    }
-+    for row in 0..3 {
-+        let v = hand
-+            .turn
-+            .rotate(Vec3::new(m[row * 4], m[row * 4 + 1], m[row * 4 + 2]));
-+        (m[row * 4], m[row * 4 + 1], m[row * 4 + 2]) = (v.x, v.y, v.z);
++    // The grip: the way the title holds this weapon most.
++    let lie_now = animated
++        .inverse()
++        .after(ped.inverse().after(weapon))
++        .normalized();
++    let place_now = animated.inverse().rotate(from_hand);
++    let (lie, place) = held_as(which, entity, lie_now, place_now);
++    // The weapon in the drawn hand by that grip.
++    let (drawn_at, drawn) = hand.drawn;
++    let turned = ped.after(drawn.after(lie)).normalized();
++    let axes = [
++        Vec3::new(1.0, 0.0, 0.0),
++        Vec3::new(0.0, 1.0, 0.0),
++        Vec3::new(0.0, 0.0, 1.0),
++    ];
++    for (r, axis) in axes.into_iter().enumerate() {
++        let v = turned.rotate(axis) * lengths[r];
++        (m[r * 4], m[r * 4 + 1], m[r * 4 + 2]) = (v.x, v.y, v.z);
 +    }
-+    let to = hand.to + hand.turn.rotate(at - hand.from);
++    let to = in_world(drawn_at + drawn.rotate(place));
++    PUT[0].fetch_add(1, Ordering::Relaxed);
++    {
++        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(at) = *last {
++            GAP_MS.fetch_max(at.elapsed().as_millis() as u32, Ordering::Relaxed);
++        }
++        *last = Some(std::time::Instant::now());
++    }
++    *LAST_PUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, turned));
 +    let packed = cam::pack([to.x, to.y, to.z]);
 +    for (i, word) in packed.into_iter().enumerate() {
 +        m[12 + i] = f32::from_bits(word);
@@ -6871,10 +7556,10 @@ index 0000000..0532ede
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..f5127e5
+index 0000000..f568d66
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,861 @@
+@@ -0,0 +1,1003 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -7143,9 +7828,26 @@ index 0000000..f5127e5
 +    }
 +    // As a controller is held: the grip tilted up from level.
 +    let rot = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), 1.0);
++    // `VICTORY_VR_TEST_HANDS_MOVE=<metres>`: the right hand is waved that far
++    // to each side once a second (and half as far up and down, twice as
++    // often), to see what it holds stay in it.
++    static WAVE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
++        std::env::var("VICTORY_VR_TEST_HANDS_MOVE")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(0.0)
++    });
++    static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
++    let t = BEGAN.elapsed().as_secs_f32() * std::f32::consts::TAU;
++    let wave = Vec3::new(*WAVE * t.sin(), *WAVE * 0.5 * (2.0 * t).sin(), 0.0);
 +    [-0.2f32, 0.2].map(|x| {
 +        Some(Tracked {
-+            pos: Vec3::new(x, -0.3, -0.4),
++            pos: Vec3::new(x, -0.3, -0.4)
++                + if x > 0.0 {
++                    wave
++                } else {
++                    Vec3::new(0.0, 0.0, 0.0)
++                },
 +            rot,
 +        })
 +    })
@@ -7197,7 +7899,16 @@ index 0000000..f5127e5
 +        row(ped + cam::PED_MATRIX + 0x20)?,
 +    ];
 +    let frame = base + cam::CAM_FRAME;
-+    let (mut right, mut forward, mut up) = (row(frame)?, row(frame + 0x10)?, row(frame + 0x20)?);
++    // The head's view as it was written, while there is one: the frame has
++    // the title's own camera in it for a part of each update.
++    let (mut right, mut forward, mut up) = match cam::view_rows() {
++        Some([r, f, u]) => (
++            Vec3::new(r[0], r[1], r[2]),
++            Vec3::new(f[0], f[1], f[2]),
++            Vec3::new(u[0], u[1], u[2]),
++        ),
++        None => (row(frame)?, row(frame + 0x10)?, row(frame + 0x20)?),
++    };
 +    // A test run's camera looks at the player from outside: the stand-in
 +    // hands are then held out ahead of the ped itself.
 +    if cam::test_camera_on() {
@@ -7369,6 +8080,10 @@ index 0000000..f5127e5
 +/// reached, and the arm's length, in the ped's space.
 +static LAST: Mutex<[[f32; 13]; 2]> = Mutex::new([[0.0; 13]; 2]);
 +
++/// For the log: how the right arm was last moved (1: moved, 2: by the
++/// weapon's grip, 4: with an aim).
++pub(crate) static HOW: AtomicU32 = AtomicU32::new(0);
++
 +/// Moves one arm; says whether it did.
 +///
 +/// # Safety
@@ -7385,7 +8100,40 @@ index 0000000..f5127e5
 +        };
 +        let (upper, lower) = ((elbow - shoulder).length(), (wrist - elbow).length());
 +        let knuckles = to.knuckles.normalized_or(Vec3::new(0.0, 1.0, 0.0));
-+        let goal = head + to.palm - knuckles * WRIST_TO_PALM;
++        // With a weapon in the hand the hand lies so that the weapon points
++        // where the controller does and sits where the controller is: the
++        // weapon keeps its place and lie in the hand bone (the grip the
++        // title's animation holds it by), and the hand is put to suit.
++        let gripped = to
++            .aim
++            .zip(crate::vrguns::lie_in_hand(usize::from(!left)))
++            .map(|([right, barrel, top], (lie, place))| {
++                let barrel = barrel.normalized_or(Vec3::new(0.0, 1.0, 0.0));
++                let right = (right - barrel * right.dot(barrel)).normalized_or(barrel.cross(top));
++                // The weapon's model has its barrel along one of its own
++                // axes (the pistol's along +X) and its top along +Z: the
++                // rotation that takes that axis to the ray and +Z to the
++                // ray's up.
++                let along = crate::vrguns::barrel_axis(usize::from(!left));
++                let up = Vec3::new(0.0, 0.0, 1.0);
++                let model = Quat::from_axes(along, up.cross(along), up);
++                let top = right.cross(barrel);
++                let world = Quat::from_axes(barrel, top.cross(barrel), top);
++                let weapon = world.after(model.inverse());
++                let hand = weapon.after(lie.inverse()).normalized();
++                (hand, hand.rotate(place))
++            });
++        if !left {
++            HOW.store(
++                1 | u32::from(gripped.is_some()) << 1 | u32::from(to.aim.is_some()) << 2,
++                Ordering::Relaxed,
++            );
++        }
++        let goal = match gripped {
++            // The weapon's own origin (its grip) at the controller.
++            Some((_, to_weapon)) => head + to.palm - to_weapon,
++            None => head + to.palm - knuckles * WRIST_TO_PALM,
++        };
 +        if !(0.05..=1.0).contains(&upper)
 +            || !(0.05..=1.0).contains(&lower)
 +            || !(goal - shoulder).length().is_finite()
@@ -7436,28 +8184,160 @@ index 0000000..f5127e5
 +            let wanted = Quat::facing(knuckles, to.across);
 +            buffer.turn(&whole[2..], wrist, wanted.after(lies.inverse()));
 +        }
-+        // With a weapon in the hand the hand lies so that the weapon points
-+        // where the controller does: the weapon keeps the lie in the hand
-+        // the title gave it, and the hand is turned to suit.
-+        if let Some([right, barrel, top]) = to.aim
-+            && let Some(in_hand) = crate::vrguns::lie_in_hand(usize::from(!left))
++        if let Some((wanted, _)) = gripped
 +            && let (Some(wrist), Some(now)) = (buffer.position(arm.hand), buffer.rotation(arm.hand))
 +        {
-+            let barrel = barrel.normalized_or(Vec3::new(0.0, 1.0, 0.0));
-+            let right = (right - barrel * right.dot(barrel)).normalized_or(barrel.cross(top));
-+            // The weapon's model has its barrel along one of its own axes
-+            // (the pistol's along +X) and its top along +Z: the rotation
-+            // that takes that axis to the ray and +Z to the ray's up.
-+            let along = crate::vrguns::barrel_axis(usize::from(!left));
-+            let up = Vec3::new(0.0, 0.0, 1.0);
-+            let model = Quat::from_axes(along, up.cross(along), up);
-+            let top = right.cross(barrel);
-+            let world = Quat::from_axes(barrel, top.cross(barrel), top);
-+            let weapon = world.after(model.inverse());
-+            let wanted = weapon.after(in_hand.inverse()).normalized();
 +            buffer.turn(&whole[2..], wrist, wanted.after(now.inverse()));
 +        }
 +        true
++    }
++}
++
++/// Poses the player for one frame: the body turned under the head and each
++/// arm at its controller. Gives each hand as the title animated it (place
++/// and rotation in the ped's space, before anything was turned) and how many
++/// arms were moved.
++///
++/// # Safety
++/// As [`Buffer::turn`]; `rig` is of the buffer's skeleton.
++unsafe fn pose_player(
++    rig: &Rig,
++    pose: &mut Buffer,
++    frame: &Frame,
++) -> Option<([Option<(Vec3, Quat)>; 2], u32)> {
++    // SAFETY: the caller's promise, for every read and turn below.
++    unsafe {
++        // Where the head bone is before anything is turned: the camera is a
++        // known step from there.
++        let head = pose.position(rig.head)?;
++        let animated: [Option<(Vec3, Quat)>; 2] = std::array::from_fn(|i| {
++            let hand = rig.arms[i].as_ref()?.hand;
++            pose.position(hand).zip(pose.rotation(hand))
++        });
++        let about_up = |by: f32| Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), by);
++        // Sitting in the vehicle (not standing by one the title still counts
++        // as the player's): the knee is about as high as the hip.
++        let sits = rig.leg.is_none_or(|(thigh, calf)| {
++            pose.position(thigh)
++                .zip(pose.position(calf))
++                .is_some_and(|(hip, knee)| hip.z - knee.z < 0.25)
++        });
++        let turn = frame.turn.map(|(by, in_vehicle)| (by, in_vehicle && sits));
++        match turn {
++            // On foot the whole body turns under the head.
++            Some((by, false)) if by.abs() > 0.01 => {
++                pose.turn(&[&rig.all], head, about_up(by));
++                TURNED.store(by.to_bits(), Ordering::Relaxed);
++            }
++            // In a seat the body from the waist up, as far as a body turns.
++            Some((by, true)) => {
++                if let Some((root, on)) = &rig.spine
++                    && let Some(waist) = pose.position(*root)
++                {
++                    let by = by.clamp(-1.2, 1.2);
++                    pose.turn(&[on], waist, about_up(by));
++                    TURNED.store(by.to_bits(), Ordering::Relaxed);
++                }
++            }
++            _ => {}
++        }
++        let mut moved = 0;
++        for (i, (arm, to)) in rig.arms.iter().zip(frame.hands).enumerate() {
++            if let (Some(arm), Some(to)) = (arm, to) {
++                moved += u32::from(move_arm(pose, arm, head, i == 0, to));
++            }
++        }
++        Some((animated, moved))
++    }
++}
++
++/// A hand at this moment of the title's frame, in the ped's space: as the
++/// title's animation has it and as it will be drawn; and the ped's right,
++/// forward and up in the world, and where it is.
++pub(crate) struct HandNow {
++    pub(crate) animated: (Vec3, Quat),
++    pub(crate) drawn: (Vec3, Quat),
++    pub(crate) axes: [Vec3; 3],
++    pub(crate) origin: Vec3,
++}
++
++/// The left (0) or right (1) hand now, worked out on a copy of the player's
++/// pose (the title's own is left as it is), with the same steps the skinning
++/// hooks take: what is drawn in this frame's hand goes by this.
++pub(crate) fn hand_now(hand: usize) -> Option<HandNow> {
++    if INSIDE.with(Cell::get) {
++        return None;
++    }
++    let skeleton = cam::PLAYER_SKELETON.load(Ordering::Acquire);
++    let base = BASE.load(Ordering::Relaxed);
++    if skeleton == 0 || base == 0 {
++        return None;
++    }
++    let frame = targets(base);
++    let (axes, origin) = frame.ped?;
++    // The pose is read while no skinning call has it changed (the same
++    // order as there: this flag, then the rig).
++    struct Free;
++    impl Drop for Free {
++        fn drop(&mut self) {
++            BUSY.store(false, Ordering::Release);
++        }
++    }
++    while BUSY
++        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
++        .is_err()
++    {
++        std::hint::spin_loop();
++    }
++    let free = Free;
++    let rig = RIG.lock().unwrap_or_else(|e| e.into_inner());
++    let rig = rig.0.as_ref().filter(|r| r.skeleton == skeleton)?;
++    let arm = rig.arms[hand].as_ref()?;
++    // SAFETY: the player's live skeleton: its buffer and counts.
++    let (live, bones, slots) = unsafe {
++        (
++            (skeleton as *const usize).read_unaligned(),
++            ((skeleton + 0x1d4) as *const i32).read_unaligned(),
++            ((skeleton + 0x1d8) as *const i32).read_unaligned(),
++        )
++    };
++    if live < 0x1_0000 || rig.bones as i32 != bones || rig.slots as i32 != slots {
++        return None;
++    }
++    // A copy of the transforms and of the bones' slots.
++    let mut transforms = vec![0u8; rig.slots * 0x30];
++    let mut slot_map = vec![0u8; rig.bones * 2];
++    // SAFETY: the live buffer's two tables, of the sizes the skeleton gives.
++    unsafe {
++        std::ptr::copy_nonoverlapping(
++            (live + (rig.slots + 1) * 0x30) as *const u8,
++            transforms.as_mut_ptr(),
++            transforms.len(),
++        );
++        std::ptr::copy_nonoverlapping(
++            (live + rig.slots * 0x60 + 0x30) as *const u8,
++            slot_map.as_mut_ptr(),
++            slot_map.len(),
++        );
++    }
++    drop(free);
++    let mut pose = Buffer {
++        transforms: transforms.as_mut_ptr() as usize,
++        slot_map: slot_map.as_ptr() as usize,
++        slots: rig.slots,
++        moved: vec![0; rig.slots],
++        turn: 0,
++        saved: Vec::new(),
++    };
++    // SAFETY: the copy has the buffer's layout and nothing else uses it.
++    unsafe {
++        let (animated, _) = pose_player(rig, &mut pose, &frame)?;
++        Some(HandNow {
++            animated: animated[hand]?,
++            drawn: (pose.position(arm.hand)?, pose.rotation(arm.hand)?),
++            axes,
++            origin,
++        })
 +    }
 +}
 +
@@ -7528,76 +8408,23 @@ index 0000000..f5127e5
 +            // reads next on this thread; `BUSY` keeps other skinning calls
 +            // of the player's away.
 +            unsafe {
-+                // Where the head bone is before anything is turned: the
-+                // camera is a known step from there.
-+                if let Some(head) = pose.position(rig.head) {
-+                    // Each hand as the title animated it, for what it holds.
-+                    let animated: [Option<(Vec3, Quat)>; 2] = std::array::from_fn(|i| {
-+                        let hand = rig.arms[i].as_ref()?.hand;
-+                        pose.position(hand).zip(pose.rotation(hand))
-+                    });
-+                    let about_up = |by: f32| Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), by);
-+                    // Sitting in the vehicle (not standing by one the title
-+                    // still counts as the player's): the knee is about as
-+                    // high as the hip.
-+                    let sits = rig.leg.is_none_or(|(thigh, calf)| {
-+                        pose.position(thigh)
-+                            .zip(pose.position(calf))
-+                            .is_some_and(|(hip, knee)| hip.z - knee.z < 0.25)
-+                    });
-+                    let turn = frame.turn.map(|(by, in_vehicle)| (by, in_vehicle && sits));
-+                    match turn {
-+                        // On foot the whole body turns under the head.
-+                        Some((by, false)) if by.abs() > 0.01 => {
-+                            pose.turn(&[&rig.all], head, about_up(by));
-+                            TURNED.store(by.to_bits(), Ordering::Relaxed);
-+                        }
-+                        // In a seat the body from the waist up, as far as a
-+                        // body turns.
-+                        Some((by, true)) => {
-+                            if let Some((root, on)) = &rig.spine
-+                                && let Some(waist) = pose.position(*root)
-+                            {
-+                                let by = by.clamp(-1.2, 1.2);
-+                                pose.turn(&[on], waist, about_up(by));
-+                                TURNED.store(by.to_bits(), Ordering::Relaxed);
-+                            }
-+                        }
-+                        _ => {}
-+                    }
-+                    for (i, (arm, to)) in rig.arms.iter().zip(frame.hands).enumerate() {
-+                        if let (Some(arm), Some(to)) = (arm, to) {
-+                            moved += u32::from(move_arm(&mut pose, arm, head, i == 0, to));
-+                        }
-+                    }
-+                    // What a hand holds goes where the hand went: from where
-+                    // the title had the hand to where it is drawn, in the world.
++                HOW.store(0, Ordering::Relaxed);
++                if let Some((_, count)) = pose_player(rig, &mut pose, &frame) {
++                    moved = count;
++                    // How the weapon sits in each hand as both are drawn, for the log.
 +                    if let Some((axes, origin)) = frame.ped {
-+                        let world =
-+                            |p: Vec3| origin + axes[0] * p.x + axes[1] * p.y + axes[2] * p.z;
 +                        let ped_turn = Quat::from_axes(axes[0], axes[1], axes[2]);
-+                        for (i, was) in animated.into_iter().enumerate() {
-+                            let (Some((from, turned_from)), Some(arm)) =
-+                                (was, rig.arms[i].as_ref())
-+                            else {
-+                                continue;
-+                            };
-+                            let (Some(to), Some(turned_to)) =
-+                                (pose.position(arm.hand), pose.rotation(arm.hand))
-+                            else {
-+                                continue;
-+                            };
-+                            let turn = ped_turn
-+                                .after(turned_to.after(turned_from.inverse()))
-+                                .after(ped_turn.inverse())
-+                                .normalized();
-+                            crate::vrguns::hand_moved(
-+                                i,
-+                                world(from),
-+                                world(to),
-+                                turn,
-+                                (ped_turn, turned_from),
-+                            );
++                        for (i, arm) in rig.arms.iter().enumerate() {
++                            if let Some(arm) = arm
++                                && let (Some(at), Some(turned)) =
++                                    (pose.position(arm.hand), pose.rotation(arm.hand))
++                            {
++                                crate::vrguns::grip_seen(
++                                    i,
++                                    origin + axes[0] * at.x + axes[1] * at.y + axes[2] * at.z,
++                                    ped_turn.after(turned),
++                                );
++                            }
 +                        }
 +                    }
 +                }
@@ -8873,7 +9700,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..bc1e050 100644
+index cd346d4..2c41394 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -8983,7 +9810,7 @@ index cd346d4..bc1e050 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,93 @@ VICTORY_LOG=info
+@@ -518,6 +611,99 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -9063,6 +9890,12 @@ index cd346d4..bc1e050 100644
 +# look, as before. Applies at once.
 +# label: VR aim with the gun
 +VICTORY_VR_AIM=1
++
++# A mark in the headset's picture where the gun in your right hand is aiming,
++# in place of the game's crosshair in the middle. 0: the game's crosshair, as
++# before. Applies at once.
++# label: VR crosshair at the gun's aim
++VICTORY_VR_CROSSHAIR=1
 +
 +# How fast the right stick turns you, in degrees a second. Applies at once.
 +# choices: 60|90|120|150|180|240
@@ -9271,7 +10104,7 @@ index f8adb10..d5b8398 100755
  if [ "$code" -eq 53 ]; then
 diff --git a/tools/vr-test.sh b/tools/vr-test.sh
 new file mode 100755
-index 0000000..2c2f244
+index 0000000..b379f81
 --- /dev/null
 +++ b/tools/vr-test.sh
 @@ -0,0 +1,55 @@
@@ -9326,7 +10159,7 @@ index 0000000..2c2f244
 +find "$out" -name 'frame-*-ops.txt' -delete
 +echo "log: $log"
 +clean() { sed 's/\x1b\[[0-9;]*m//g' | cut -c29-${VR_TEST_WIDTH:-420}; }
-+grep -a "vr: aim\|vr: watch\|vr: guns: the weapon\|vr: guns (test): the weapon is taken\|stance follows\|device removed\|panicked\|unhandled\|exception" "$log" | clean | tail -${VR_TEST_LINES:-14}
++grep -a "vr: (test)\|vr: guns: grip\|vr: aim\|vr: watch\|vr: guns: the weapon\|vr: guns (test): the weapon is taken\|stance follows\|device removed\|panicked\|unhandled\|exception" "$log" | clean | tail -${VR_TEST_LINES:-14}
 +grep -a "vr: hands: last" "$log" | clean | cut -c1-200 | tail -2
 +ls "$out" | grep -E 'frame-[0-9]{5,}\.png' | tr '\n' ' '
 +echo
