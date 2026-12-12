@@ -36,7 +36,7 @@ def game_running() -> bool:
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
-        super().__init__(application=app, title="Crusty GTA 6 VR", default_width=760, default_height=900)
+        super().__init__(application=app, title="Crusty GTA 6 VR", default_width=760, default_height=int(os.environ.get("CRUSTY_HEIGHT", "900")))
         self.config = core.Config.load()
         self.ports = core.load_ports()
         self.process: subprocess.Popen | None = None
@@ -108,6 +108,14 @@ class Window(Adw.ApplicationWindow):
         self.play_vr.connect("clicked", self.on_play, True)
         self.vr_row.add_suffix(self.play_vr)
         group.add(self.vr_row)
+        self.mirror_row = Adw.SwitchRow(
+            title="VR view on screen",
+            subtitle="The game's window shows what the headset's left eye sees. "
+            "With it on, Play in VR also starts with no headset connected",
+        )
+        self.mirror_row.set_active(self.config.mirror)
+        self.mirror_row.connect("notify::active", self.on_mirror)
+        group.add(self.mirror_row)
         flat = Adw.ActionRow(title="On the screen", subtitle="The same port without VR")
         self.play_flat = Gtk.Button(label="Play flat", valign=Gtk.Align.CENTER)
         self.play_flat.connect("clicked", self.on_play, False)
@@ -182,11 +190,13 @@ class Window(Adw.ApplicationWindow):
         self.install_button.set_sensitive(idle and port_ok and game_ok and pending)
         self.install_button.set_label("Install" if pending else "Installed")
         why = core.vr_blockers(self.config, folder, port) if port_ok and folder is not None else ["Choose a port first"]
+        self.mirror_row.set_sensitive(bool(port.mirror_args))
         if why:
             self.vr_row.set_subtitle("\n".join(why))
             self.vr_icon.set_from_icon_name(BAD_ICON)
         else:
-            self.vr_row.set_subtitle(f"Ready: {core.headset_runtime()[1]}")
+            headset, name = core.headset_runtime()
+            self.vr_row.set_subtitle(f"Ready: {name}" if headset else "Ready: on screen only, no headset is connected")
             self.vr_icon.set_from_icon_name(OK_ICON)
         self.play_vr.set_sensitive(idle and not why)
         flat_ready = port_ok and game_ok and folder is not None and core.flat_ready(folder, port)
@@ -194,6 +204,11 @@ class Window(Adw.ApplicationWindow):
         self.stop_button.set_sensitive(self.busy != "")
 
     # Choices
+
+    def on_mirror(self, row, *_):
+        self.config.mirror = row.get_active()
+        self.config.save()
+        self.refresh()
 
     def on_port(self, *_):
         self.config.port = self.ports[self.port_row.get_selected()].id
@@ -312,7 +327,7 @@ class Window(Adw.ApplicationWindow):
         self.refresh()
         if self.writes_game(folder):
             core.write_game(folder, self.config.game)
-        argv, env = core.play(folder, self.port(), self.config.game, vr)
+        argv, env = core.play(folder, self.port(), self.config.game, vr, self.config.mirror)
         self.run(argv, folder, lambda code: self.finish(f"The game closed (exit code {code})"), env)
 
     def on_stop(self, *_):

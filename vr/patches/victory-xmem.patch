@@ -375,7 +375,7 @@ index 7a091f4..ac7618f 100644
      fn callback_failure_stays_latched_until_the_generator_is_recreated() {
          unsafe extern "C" fn create(_: *mut *mut c_void, _: *mut Header, _: *const c_void) -> u32 {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index 8b06c25..b5850ae 100644
+index 8b06c25..a69789a 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1035,6 +1035,8 @@ fn create() -> windows::core::Result<Host> {
@@ -405,7 +405,16 @@ index 8b06c25..b5850ae 100644
          let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
          if crate::framegen::proxy_failed()
              && presenter.as_ref().is_some_and(|p| p.framegen.is_some())
-@@ -10121,6 +10127,8 @@ impl Host {
+@@ -10103,6 +10109,8 @@ impl Host {
+             if let Some(u) = &ui {
+                 u.finish(copy);
+             }
++            // The headset's view in place of the flat picture, when asked for.
++            self.vr_mirror(copy, &back);
+             let shot = if last {
+                 list.ResourceBarrier(&[transition(
+                     &back,
+@@ -10121,6 +10129,8 @@ impl Host {
              };
              #[cfg(not(feature = "diagnostics"))]
              let _ = frame;
@@ -414,7 +423,7 @@ index 8b06c25..b5850ae 100644
              if composed {
                  list.ResourceBarrier(&[transition(
                      &back,
-@@ -10191,6 +10199,7 @@ impl Host {
+@@ -10191,6 +10201,7 @@ impl Host {
              let started = timing.then(std::time::Instant::now);
              // The proxy paces generated frames against the display.
              let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
@@ -891,10 +900,10 @@ index 24bd125..857317d 100644
                          write_bmp(
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..ca0ed4a
+index 0000000..2378a46
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1412 @@
+@@ -0,0 +1,1638 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -1522,6 +1531,19 @@ index 0000000..ca0ed4a
 +    }
 +}
 +
++/// The left eye's picture kept for the window, and when it was last filled.
++struct ForWindow {
++    texture: ID3D12Resource,
++    size: (u32, u32),
++    format: DXGI_FORMAT,
++    at: std::time::Instant,
++}
++// SAFETY: a free-threaded D3D12 resource, used by the presenting thread.
++unsafe impl Send for ForWindow {}
++static WINDOW: Mutex<Option<ForWindow>> = Mutex::new(None);
++/// The format of the window's buffer, once seen.
++static WINDOW_FORMAT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
++
 +/// A test run's picture on its way to a file: the buffer it was read into,
 +/// the submission that fills it and the count of pictures it is.
 +#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -1530,6 +1552,8 @@ index 0000000..ca0ed4a
 +    footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 +    number: u64,
 +    shown: u32,
++    /// Not saved before this (for a list whose number is not known here).
++    ready: std::time::Instant,
 +}
 +// SAFETY: a free-threaded D3D12 resource, used by the presenting thread.
 +unsafe impl Send for TestRead {}
@@ -1555,11 +1579,12 @@ index 0000000..ca0ed4a
 +    let mut reads = TEST_READ.lock().unwrap_or_else(|e| e.into_inner());
 +    let mut i = 0;
 +    while i < reads.len() {
-+        if reads[i].number <= done {
++        if reads[i].number <= done && reads[i].ready <= std::time::Instant::now() {
 +            let read = reads.swap_remove(i);
 +            #[cfg(feature = "diagnostics")]
 +            crate::capture::save_read_back(
-+                9_000_000 + u64::from(read.shown),
++                // Window pictures are numbered a million lower: `frame-8<count>`.
++                (9_000_000 + i64::from(read.shown as i32)) as u64,
 +                &read.buffer,
 +                &read.footprint,
 +            );
@@ -1730,7 +1755,7 @@ index 0000000..ca0ed4a
 +                None => return,
 +            },
 +        };
-+        if test {
++        if test || crate::vr::mirror() {
 +            save_test_pictures();
 +        }
 +        let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1949,6 +1974,10 @@ index 0000000..ca0ed4a
 +            }
 +            true
 +        };
++        // The left eye's half is kept for the window (`VICTORY_VR_MIRROR=1`).
++        if recorded && target.stereo && crate::vr::mirror() {
++            self.vr_keep_for_window(copy, &target, width, height);
++        }
 +        // A test run's image is read back every so often, to be saved once
 +        // the list has run.
 +        let mut read = None;
@@ -1995,11 +2024,210 @@ index 0000000..ca0ed4a
 +                    footprint,
 +                    number,
 +                    shown: TEST_SHOWN.load(std::sync::atomic::Ordering::Relaxed),
++                    ready: std::time::Instant::now(),
 +                });
 +        }
 +        if !test {
 +            crate::vr::image_flown(number);
 +        }
++    }
++
++    /// Copies the left eye's half of the headset's image (a render target
++    /// on `copy`) into a texture of the host's, for the window.
++    fn vr_keep_for_window(
++        &self,
++        copy: &HostList,
++        target: &crate::vr::Target,
++        width: u32,
++        height: u32,
++    ) {
++        let format = DXGI_FORMAT(target.format);
++        let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
++        if !window
++            .as_ref()
++            .is_some_and(|w| (w.size, w.format) == ((width, height), format))
++        {
++            let mut made: Option<ID3D12Resource> = None;
++            // SAFETY: a complete description and an out pointer of ours.
++            let created = unsafe {
++                self.device.CreateCommittedResource(
++                    &D3D12_HEAP_PROPERTIES {
++                        Type: D3D12_HEAP_TYPE_DEFAULT,
++                        ..Default::default()
++                    },
++                    D3D12_HEAP_FLAG_NONE,
++                    &D3D12_RESOURCE_DESC {
++                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++                        Width: u64::from(width),
++                        Height: height,
++                        DepthOrArraySize: 1,
++                        MipLevels: 1,
++                        Format: format,
++                        SampleDesc: DXGI_SAMPLE_DESC {
++                            Count: 1,
++                            Quality: 0,
++                        },
++                        ..Default::default()
++                    },
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    None,
++                    &mut made,
++                )
++            };
++            *window = created.ok().and(made).map(|texture| ForWindow {
++                texture,
++                size: (width, height),
++                format,
++                at: std::time::Instant::now(),
++            });
++        }
++        let Some(window) = window.as_mut() else {
++            return;
++        };
++        window.at = std::time::Instant::now();
++        copy.keep(&window.texture);
++        let location = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
++            // SAFETY: a borrowed pointer the location never releases.
++            pResource: unsafe { std::mem::transmute_copy(texture) },
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                SubresourceIndex: 0,
++            },
++        };
++        // SAFETY: an open list of ours and two textures it keeps; the image
++        // is a render target here and the kept texture rests as a copy source.
++        unsafe {
++            let list = &copy.list;
++            list.ResourceBarrier(&[
++                transition(
++                    &target.image,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                ),
++                transition(
++                    &window.texture,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                ),
++            ]);
++            list.CopyTextureRegion(
++                &location(&window.texture),
++                0,
++                0,
++                0,
++                &location(&target.image),
++                Some(&D3D12_BOX {
++                    left: 0,
++                    top: 0,
++                    front: 0,
++                    right: width,
++                    bottom: height,
++                    back: 1,
++                }),
++            );
++            list.ResourceBarrier(&[
++                transition(
++                    &target.image,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    D3D12_RESOURCE_STATE_RENDER_TARGET,
++                ),
++                transition(
++                    &window.texture,
++                    D3D12_RESOURCE_STATE_COPY_DEST,
++                    D3D12_RESOURCE_STATE_COPY_SOURCE,
++                ),
++            ]);
++        }
++    }
++
++    /// `VICTORY_VR_MIRROR=1`: the window shows what the headset's left eye
++    /// is shown (kept by [`Host::vr_keep_for_window`]) in place of the flat
++    /// picture, while that is recent and of the window's size and kind of
++    /// format. `back` is a copy destination on `copy`.
++    pub(super) fn vr_mirror(&self, copy: &HostList, back: &ID3D12Resource) {
++        if !crate::vr::enabled() {
++            return;
++        }
++        // SAFETY: a live texture.
++        let desc = unsafe { back.GetDesc() };
++        WINDOW_FORMAT.store(desc.Format.0, std::sync::atomic::Ordering::Relaxed);
++        if !crate::vr::mirror() {
++            return;
++        }
++        let window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
++        let Some(window) = window
++            .as_ref()
++            .filter(|w| w.at.elapsed() < std::time::Duration::from_millis(500))
++        else {
++            return;
++        };
++        let kind = |format: DXGI_FORMAT| match format.0 {
++            27..=29 => 1,
++            87 | 90 | 91 => 2,
++            23..=25 => 3,
++            other => 100 + other,
++        };
++        if (u64::from(window.size.0), window.size.1) != (desc.Width, desc.Height)
++            || kind(window.format) != kind(desc.Format)
++        {
++            static ONCE: std::sync::Once = std::sync::Once::new();
++            ONCE.call_once(|| {
++                tracing::warn!(
++                    headset = ?(window.size, window.format.0),
++                    window = ?((desc.Width, desc.Height), desc.Format.0),
++                    "vr: the headset's view is not shown in the window: its picture and the window's differ in size or kind of format"
++                );
++            });
++            return;
++        }
++        copy.keep(&window.texture);
++        // SAFETY: an open list of ours; the kept texture rests as a copy
++        // source and the window's buffer is a copy destination here.
++        unsafe { copy.list.CopyResource(back, &window.texture) };
++        // A test run saves the window's own picture now and then, as
++        // `frame-8<count>.png`: what is really on the screen.
++        #[cfg(feature = "diagnostics")]
++        if crate::capture::folder().is_some() {
++            static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++            let shown = SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++            if shown.is_multiple_of(240) {
++                // SAFETY: as above; the buffer is put back as a copy destination.
++                let read = unsafe {
++                    copy.list.ResourceBarrier(&[transition(
++                        back,
++                        D3D12_RESOURCE_STATE_COPY_DEST,
++                        D3D12_RESOURCE_STATE_COPY_SOURCE,
++                    )]);
++                    let read = crate::capture::read_back(&self.device, &copy.list, back);
++                    copy.list.ResourceBarrier(&[transition(
++                        back,
++                        D3D12_RESOURCE_STATE_COPY_SOURCE,
++                        D3D12_RESOURCE_STATE_COPY_DEST,
++                    )]);
++                    read
++                };
++                if let Some((buffer, footprint)) = read {
++                    copy.keep(&buffer);
++                    TEST_READ
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .push(TestRead {
++                            buffer,
++                            footprint,
++                            number: 0,
++                            // The list this is on runs with the present.
++                            shown: shown.wrapping_sub(1_000_000),
++                            ready: std::time::Instant::now() + std::time::Duration::from_secs(1),
++                        });
++                }
++            }
++        }
++        static ONCE: std::sync::Once = std::sync::Once::new();
++        ONCE.call_once(|| {
++            tracing::info!(
++                "vr: the window shows what the headset's left eye is shown (VICTORY_VR_MIRROR=1)"
++            );
++        });
 +    }
 +
 +    /// `VICTORY_VR_TEST=1` with no headset: an image two frames wide, as a
@@ -2013,17 +2241,24 @@ index 0000000..ca0ed4a
 +            let saves = false;
 +            saves && std::env::var_os("VICTORY_VR_TEST").is_some_and(|v| v == "1")
 +        });
-+        if !*ON {
++        // Also for the headset's view in the window (`VICTORY_VR_MIRROR=1`).
++        if !*ON && !crate::vr::mirror() {
 +            return None;
 +        }
-+        struct Image(ID3D12Resource, u32, u32);
++        // Of the window's own kind of format, so it can be copied there.
++        let format = match WINDOW_FORMAT.load(std::sync::atomic::Ordering::Relaxed) {
++            87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
++            23..=25 => DXGI_FORMAT_R10G10B10A2_UNORM,
++            _ => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
++        };
++        struct Image(ID3D12Resource, u32, u32, DXGI_FORMAT);
 +        // SAFETY: a free-threaded D3D12 resource, used by the presenting thread.
 +        unsafe impl Send for Image {}
 +        static IMAGE: Mutex<Option<Image>> = Mutex::new(None);
 +        let mut image = IMAGE.lock().unwrap_or_else(|e| e.into_inner());
 +        if !image
 +            .as_ref()
-+            .is_some_and(|i| (i.1, i.2) == (width, height))
++            .is_some_and(|i| (i.1, i.2, i.3) == (width, height, format))
 +        {
 +            let mut made: Option<ID3D12Resource> = None;
 +            // SAFETY: a complete description and an out pointer of ours.
@@ -2041,7 +2276,7 @@ index 0000000..ca0ed4a
 +                            Height: height,
 +                            DepthOrArraySize: 1,
 +                            MipLevels: 1,
-+                            Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
++                            Format: format,
 +                            SampleDesc: DXGI_SAMPLE_DESC {
 +                                Count: 1,
 +                                Quality: 0,
@@ -2055,7 +2290,7 @@ index 0000000..ca0ed4a
 +                    )
 +                    .ok()?;
 +            }
-+            *image = Some(Image(made?, width, height));
++            *image = Some(Image(made?, width, height, format));
 +            tracing::info!(
 +                width,
 +                height,
@@ -2065,7 +2300,7 @@ index 0000000..ca0ed4a
 +        }
 +        image.as_ref().map(|i| crate::vr::Target {
 +            image: i.0.clone(),
-+            format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0,
++            format: format.0,
 +            stereo: true,
 +        })
 +    }
@@ -2804,10 +3039,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..ece2263
+index 0000000..12c58a8
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1885 @@
+@@ -0,0 +1,1892 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -3173,6 +3408,13 @@ index 0000000..ece2263
 +/// 17 up and down: what a head-fixed display can ask of the eyes.
 +pub(crate) fn interface_scale() -> f32 {
 +    setting("VICTORY_VR_UI_SCALE", 0.28, 0.15..=1.0)
++}
++
++/// Whether the window shows what the headset's left eye is shown, in place
++/// of the flat picture (`VICTORY_VR_MIRROR=1`). With no headset connected
++/// the picture is made all the same, so VR can be looked at on a screen.
++pub(crate) fn mirror() -> bool {
++    setting("VICTORY_VR_MIRROR", 0.0, 0.0..=1.0) >= 0.5
 +}
 +
 +/// Whether the title shows its plain play interface (no pause, menu or
@@ -9877,7 +10119,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..86e7232 100644
+index cd346d4..a8ad0a8 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -9987,7 +10229,7 @@ index cd346d4..86e7232 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,148 @@ VICTORY_LOG=info
+@@ -518,6 +611,154 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -10033,6 +10275,12 @@ index cd346d4..86e7232 100644
 +# choices: -0.05|0|0.03|0.06|0.1|0.15
 +# label: VR interface lower by
 +VICTORY_VR_UI_DOWN=0.03
++
++# The game's window shows what the headset's left eye is shown, in place of
++# the flat picture: the VR view on your screen. It also works with no headset
++# connected, to look at VR without one. Applies at once.
++# label: VR view in the window
++VICTORY_VR_MIRROR=0
 +
 +# The size of a menu in the headset (the pause menu, the weapon wheel, a mod
 +# menu): its width and height as parts of the picture's. Larger than the
@@ -10137,7 +10385,7 @@ index cd346d4..86e7232 100644
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..d5b8398 100755
+index f8adb10..77978c9 100755
 --- a/run.sh
 +++ b/run.sh
 @@ -130,6 +130,53 @@ if [ -f "$root/run.conf" ]; then
@@ -10169,7 +10417,7 @@ index f8adb10..d5b8398 100755
 +      vr_active=${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1/active_runtime.json
 +      # VICTORY_VR_TEST=1 (a run to see the camera and the arms placed, with no one in the
 +      # headset) goes on without a runtime: nothing is shown in a headset then.
-+      [ -e "$vr_active" ] || [ "${VICTORY_VR_TEST:-}" = 1 ] || stop "VR: no OpenXR runtime is active for this user" "Start WiVRn (or another runtime) and connect the headset first, or take VICTORY_VR out."
++      [ -e "$vr_active" ] || [ "${VICTORY_VR_TEST:-}" = 1 ] || [ "${VICTORY_VR_MIRROR:-}" = 1 ] || stop "VR: no OpenXR runtime is active for this user" "Start WiVRn (or another runtime) and connect the headset first, or take VICTORY_VR out."
 +      mkdir -p "$WINEPREFIX/drive_c/openxr" && cp -f "$vr_bridge" "$WINEPREFIX/drive_c/openxr/wineopenxr64.json"
 +      export VICTORY_VR_LOADER=$(win "$vr_loader")
 +      # Menyoo (the mod menu) is loaded with VR as without (VICTORY_VR_MENYOO=0: not): its

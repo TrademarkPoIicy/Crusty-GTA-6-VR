@@ -80,7 +80,13 @@
         ],
         "env": {}
       },
-      "needs_fsr": "VICTORY_FSR"
+      "needs_fsr": "VICTORY_FSR",
+      "mirror_args": [
+        "VICTORY_VR_MIRROR=1"
+      ],
+      "mirror_off_args": [
+        "VICTORY_VR_MIRROR=0"
+      ]
     },
     {
       "id": "larp",
@@ -143,7 +149,9 @@
         ],
         "env": {}
       },
-      "needs_fsr": ""
+      "needs_fsr": "",
+      "mirror_args": [],
+      "mirror_off_args": []
     },
     {
       "id": "vodka",
@@ -165,7 +173,9 @@
         "argv": [],
         "env": {}
       },
-      "needs_fsr": ""
+      "needs_fsr": "",
+      "mirror_args": [],
+      "mirror_off_args": []
     },
     {
       "id": "victory-linux-nvidia",
@@ -187,7 +197,9 @@
         "argv": [],
         "env": {}
       },
-      "needs_fsr": ""
+      "needs_fsr": "",
+      "mirror_args": [],
+      "mirror_off_args": []
     },
     {
       "id": "folder",
@@ -269,7 +281,13 @@
         ],
         "env": {}
       },
-      "needs_fsr": "VICTORY_FSR"
+      "needs_fsr": "VICTORY_FSR",
+      "mirror_args": [
+        "VICTORY_VR_MIRROR=1"
+      ],
+      "mirror_off_args": [
+        "VICTORY_VR_MIRROR=0"
+      ]
     }
   ]
 }

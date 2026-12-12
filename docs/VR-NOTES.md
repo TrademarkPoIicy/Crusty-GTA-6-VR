@@ -203,3 +203,12 @@ an instance of the game runs.
   `mousehook::hud_in_play()` says plain play, and left out of the plane.
 - The weapon wheel: `VICTORY_VR_TEST_WHEEL=1` with `VICTORY_VR_TEST_HEAD_SWEEP=25` shows the view standing still while
   the wheel is open: the camera update is not run then. Not solved.
+
+## The headset's view in the window (2026-12-12, night)
+
+- `VICTORY_VR_MIRROR=1` (`vr::mirror()`): `vr_show` copies the left half of the headset's image into a texture of
+  the host's (`vr_keep_for_window`); `vr_mirror`, called before the window's buffer is shown, copies that over it
+  when the two have the same size and kind of format. With no session `vr_test_image` gives the image, in the
+  window's kind of format. The Crusty launcher's switch adds the setting to the start.
+- The pictures a test run saves as `frame-<n>.png` are taken before this copy; `frame-8<count>.png` is the window's
+  buffer after it.

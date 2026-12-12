@@ -47,7 +47,7 @@ it on.
 - [ ] The weapon wheel: while it is open the game stops updating its camera, so the picture stays where it was and the head no longer turns the view (it feels like a flat screen). The wheel itself is now drawn larger; the view still needs to follow the head
 - [ ] The new interface layout is checked in test pictures only, not in the headset: the interface within about 25 degrees of the middle, the minimap larger and low in the middle, the interface seen 0.8 m away
 - [ ] The minimap's place in the interface plane is fixed for a 16:9 picture
-- [ ] Show the headset's picture in the game window (a mirror), so VR can be checked on a flat screen; today test runs save it as pictures
+- [ ] The VR view on screen (the launcher's switch) shows the left eye only, needs the window and the headset's picture to be the same size, and with no headset the hands stay where the game animates them
 - [ ] The `F1` settings menu in the headset (right grip + left menu button): built, unconfirmed
 - [ ] The Menyoo DX12 mod menu in the headset: the overlay layer is built, unconfirmed
 - [ ] Pause menu, map, phone and subtitles: placement in VR

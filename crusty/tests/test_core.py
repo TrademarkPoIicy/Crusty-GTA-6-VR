@@ -28,7 +28,7 @@ class CoreTests(unittest.TestCase):
 
     def test_config_round_trip_and_bad_file(self):
         path = self.tmp / "c" / "config.json"
-        config = core.Config(port="folder", folder="/a", game="/g", done={"/a": ["warm"]}, stale={"/a": ["vr"]})
+        config = core.Config(port="folder", folder="/a", game="/g", done={"/a": ["warm"]}, stale={"/a": ["vr"]}, mirror=True)
         config.save(path)
         self.assertEqual(core.Config.load(path), config)
         path.write_text("not json")
@@ -151,8 +151,21 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(env, {"X_VR": "1", "X_DIR": "/p/d"})
         self.assertEqual(core.play(Path("/p"), p, "/g", False)[1], {})
         real = core.load_ports()[0]
-        self.assertEqual(core.play(Path("/p"), real, "/g", True)[0][-1], "VICTORY_VR=1")
-        self.assertEqual(core.play(Path("/p"), real, "/g", False)[0][-1], "VICTORY_VR=0")
+        self.assertEqual(core.play(Path("/p"), real, "/g", True)[0][-2:], ("VICTORY_VR=1", "VICTORY_VR_MIRROR=0"))
+        self.assertEqual(core.play(Path("/p"), real, "/g", True, True)[0][-1], "VICTORY_VR_MIRROR=1")
+        self.assertEqual(core.play(Path("/p"), real, "/g", False, True)[0][-1], "VICTORY_VR=0")
+
+    def test_the_view_on_screen_needs_no_headset(self):
+        import os
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "nothing")
+        real = core.load_ports()[0]
+        folder = self.checkout()
+        off = core.vr_blockers(core.Config(), folder, real)
+        on = core.vr_blockers(core.Config(mirror=True), folder, real)
+        self.assertTrue(any("OpenXR runtime" in w for w in off))
+        self.assertFalse(any("OpenXR runtime" in w for w in on))
+        larp = next(p for p in core.load_ports() if p.id == "larp")
+        self.assertTrue(any("OpenXR runtime" in w for w in core.vr_blockers(core.Config(mirror=True), folder, larp)))
 
     def test_a_port_without_commands_cannot_play(self):
         p = core.Port("x", "X", "any", "works", "")

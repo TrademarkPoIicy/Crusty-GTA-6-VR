@@ -56,6 +56,8 @@ Then, in the launcher's window:
    window (often a line naming packages to install first).
 4. **Play**: *Play in VR* with your OpenXR runtime running (WiVRn, Monado or SteamVR) and the headset connected, or
    *Play flat* on the screen. Without VR nothing of the VR mode is loaded and the port plays as it always did.
+   With the *VR view on screen* switch on, the game's window shows what the headset's left eye sees, and *Play in
+   VR* also starts with no headset connected: a way to look at VR on a flat screen.
 
 You also need what the port you choose needs: its graphics card, Steam with a Proton that has `wineopenxr`
 (GE-Proton), and disk space. The port's own README, in `ports/<port>/` after the download, has its requirements,

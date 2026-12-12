@@ -27,6 +27,7 @@ class Config:
     game: str = ""
     done: dict[str, list[str]] = field(default_factory=dict)
     stale: dict[str, list[str]] = field(default_factory=dict)
+    mirror: bool = False  # the game's window shows the headset's view
     rebuilds: tuple = ("setup", "build")  # step ids that build the port again
 
     @classmethod
@@ -38,7 +39,7 @@ class Config:
             return cls()
         if not isinstance(data, dict):
             return cls()
-        known = {k: data[k] for k in ("port", "folder", "game", "done", "stale") if k in data}
+        known = {k: data[k] for k in ("port", "folder", "game", "done", "stale", "mirror") if k in data}
         try:
             return cls(**known)
         except TypeError:
@@ -71,11 +72,23 @@ class Port:
     play_vr: dict = field(default_factory=dict)  # argv and env
     play_flat: dict = field(default_factory=dict)
     needs_fsr: str = ""  # a run.conf setting that must be on for VR
+    # Added to the VR start's argv for the headset's view in the game's window
+    # (which also lets VR start with no headset), and for no such view.
+    mirror_args: tuple = ()
+    mirror_off_args: tuple = ()
 
 
 def load_ports(path: Path | None = None) -> list[Port]:
     data = json.loads((path or ROOT / "vr" / "ports.json").read_text())
-    return [Port(**{**p, "steps": tuple(p.get("steps", ()))}) for p in data["ports"]]
+    return [
+        Port(**{
+            **p,
+            "steps": tuple(p.get("steps", ())),
+            "mirror_args": tuple(p.get("mirror_args", ())),
+            "mirror_off_args": tuple(p.get("mirror_off_args", ())),
+        })
+        for p in data["ports"]
+    ]
 
 
 def port_folder(config: Config, port: Port) -> Path | None:
@@ -267,16 +280,19 @@ def vr_blockers(config: Config, folder: Path, port: Port) -> list[str]:
         why.append(text)
     if port.needs_fsr and (folder / "run.conf").is_file() and read_setting(folder, port.needs_fsr) in ("", "0"):
         why.append(f"FSR is off in run.conf (VR needs {port.needs_fsr}=performance, balanced or quality)")
+    # With the headset's view on screen VR starts without a headset too.
     ok, text = headset_runtime()
-    if not ok:
+    if not ok and not (config.mirror and port.mirror_args):
         why.append(text)
     return why
 
 
-def play(folder: Path, port: Port, game: str, vr: bool) -> tuple[tuple[str, ...], dict[str, str]]:
+def play(folder: Path, port: Port, game: str, vr: bool, mirror: bool = False) -> tuple[tuple[str, ...], dict[str, str]]:
     """The command that starts the game, and what it adds to the environment."""
     how = port.play_vr if vr else port.play_flat
     argv = tuple(fill(a, folder, port, game) for a in how.get("argv", ()))
+    if vr and argv:
+        argv += port.mirror_args if mirror else port.mirror_off_args
     env = {k: fill(v, folder, port, game) for k, v in how.get("env", {}).items()}
     return argv, env
 
