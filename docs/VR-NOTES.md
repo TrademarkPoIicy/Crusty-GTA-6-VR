@@ -212,3 +212,13 @@ an instance of the game runs.
   window's kind of format. The Crusty launcher's switch adds the setting to the start.
 - The pictures a test run saves as `frame-<n>.png` are taken before this copy; `frame-8<count>.png` is the window's
   buffer after it.
+
+## The VR menu (2026-12-12, night)
+
+- `Menu::load_vr`: the `VICTORY_VR...` rows of `run.conf.default` alone, no rows below them. `F4`, and
+  `vr::menu_keys` bit 9 (right grip with the menu button), open and close it; the sticks, X and B work it.
+- A menu's texture is GDI's: light text on black, alpha 0. The headset's pass drew it by its alpha, so no menu was
+  ever seen there; pad 2 now lays it on a dark card.
+- `move_to_eye` used to return while a menu was open, which gave the title's own third-person camera; it goes on
+  now, and `vr::adjust` holds still instead.
+- A test's menu keys change real settings: `tools/vr-test.sh` gives the run a copy of `run.conf` as its menu file.

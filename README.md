@@ -1,11 +1,12 @@
 # Crusty GTA 6 VR
 
-GTA 6 in a VR headset on Linux: first person from the character's own eyes, your head and hands on his skeleton,
+GTA 6 in a VR headset on PC: first person from the character's own eyes, your head and hands on his skeleton,
 and guns that go where your hand goes.
 
-Crusty is a launcher and a VR mode, not a port of the game. You open it, choose which port of the game you use and
-where your game files are, press Install, and play. It downloads the port, puts the VR mode into it and builds
-everything it needs.
+Crusty is a VR mode for the PC ports of the game, with a launcher, not a port itself. It keeps a VR change for
+each port it supports, on Linux and on Windows. On Linux you open the launcher, choose which port you use and
+where your game files are, press Install, and play: it downloads the port, puts the VR mode into it and builds
+everything it needs. On Windows the steps are by hand for now ([docs/WINDOWS.md](docs/WINDOWS.md)).
 
 > [!WARNING]
 > **This has only ever been tested on one PC**, the one listed below. Nobody has run it on any other machine,
@@ -92,10 +93,14 @@ of a checkout a change does not fit.
 | Controllers as the gamepad; right stick turns the whole body | Works |
 | Arms follow the controllers (two-bone IK on the skeleton, also in cars) | Works in test runs; needs more headset time |
 | Gun rides the right hand and points where the controller points; shots go there | Works in test runs (pistol); needs more headset time |
-| Settings menu (`F1`) from the controllers (right grip + left menu button) | Built; not confirmed in the headset |
+| VR settings menu from the controllers (right grip + left menu button; `F4` on the keyboard) | Works in test runs; not confirmed in the headset |
 | [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) mod menu shown in the headset | Built; not confirmed in the headset |
 | Crouch by headset height | Not working, off by default |
 | Two-handed grip, dual wielding, a crosshair that matches the gun | Not done yet |
+
+In the headset, hold the right grip and press the left controller's menu button for the **VR settings menu**
+(on the keyboard: `F4`): the sticks select and change, X resets, B closes. HUD size, field of view, zoom, the
+minimap's place and the rest are there, and they apply as you change them.
 
 Everything still open is in [TODO.md](TODO.md).
 

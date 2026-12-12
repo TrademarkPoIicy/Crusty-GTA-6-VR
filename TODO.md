@@ -48,7 +48,8 @@ it on.
 - [ ] The new interface layout is checked in test pictures only, not in the headset: the interface within about 25 degrees of the middle, the minimap larger and low in the middle, the interface seen 0.8 m away
 - [ ] The minimap's place in the interface plane is fixed for a 16:9 picture
 - [ ] The VR view on screen (the launcher's switch) shows the left eye only, needs the window and the headset's picture to be the same size, and with no headset the hands stay where the game animates them
-- [ ] The `F1` settings menu in the headset (right grip + left menu button): built, unconfirmed
+- [ ] The VR settings menu (right grip + left menu button, or `F4`): shown in test pictures, the controllers' part unconfirmed in the headset; the whole `F1` menu is keyboard only now
+- [ ] If everything looks zoomed in: whether "VR zoom" or the field of view is the right fix is not known; the game also narrows its view when aiming
 - [ ] The Menyoo DX12 mod menu in the headset: the overlay layer is built, unconfirmed
 - [ ] Pause menu, map, phone and subtitles: placement in VR
 - [ ] Health and the like as wrist or world-anchored panels instead of a plane
