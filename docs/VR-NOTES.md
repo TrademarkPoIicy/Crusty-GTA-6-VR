@@ -222,3 +222,13 @@ an instance of the game runs.
 - `move_to_eye` used to return while a menu was open, which gave the title's own third-person camera; it goes on
   now, and `vr::adjust` holds still instead.
 - A test's menu keys change real settings: `tools/vr-test.sh` gives the run a copy of `run.conf` as its menu file.
+
+## Two hands on one gun; a second gun (2026-12-12, night)
+
+- `vrhands::with_support`: left hand within 10 cm of the barrel's line (20 cm to keep hold), 12 cm or more ahead of
+  the right hand: the right aim's rotation is rebuilt with -Z from the right hand to the left and the right
+  controller's up. `right_aim()` is what the hands, the weapon, the mark and the steering all use.
+- Weapon hashes are in Menyoo's `names.json` (`weapons`): pistol `7f0243fe`, Assault Rifle `a13bcf8e`,
+  Hawk & Little .38 `b0942fb7`.
+- `equip(ped, weapon, 1, point, 1, 1, 0)` with point 1 for a second handgun: the weapon came to attach point 2 (a
+  holster); the right hand kept the first. The title does not carry one in each hand by that call.

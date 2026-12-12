@@ -30,8 +30,8 @@ it on.
 - [ ] The grip takes about half a second to settle when a weapon is first drawn
 - [ ] The gun's grip is verified with the pistol only; other weapons hold differently
 - [ ] Some guns do not work from the weapon wheel; which ones is not known yet
-- [ ] Two-handed grip for rifles and shotguns
-- [ ] Dual wielding, for handguns and submachine guns only
+- [ ] Two-handed grip is in (the left hand on the barrel's line steers the barrel; checked with a pistol and an assault rifle in test runs), unconfirmed in the headset; the left hand is not snapped onto the fore-end, and a pistol's support hand beside the right does nothing yet
+- [ ] Dual wielding: not possible yet. Asked to carry a second handgun at the left-hand attach point, the game holsters it (attach point 2). It needs a way to make the game hold and fire a second weapon, or the holstered gun drawn in the left hand with its own firing
 - [ ] Left-hand weapons (the left attach point is inferred, never seen in use)
 - [ ] Bullets from the muzzle: shots go where the game's camera is steered to (the barrel's line at 25 m) and do not yet start at the muzzle
 - [ ] Recoil is now none at all in the hand; a small kick of the gun itself would look better

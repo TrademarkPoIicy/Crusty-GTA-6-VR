@@ -6460,10 +6460,10 @@ index 670c377..9c49f8b 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..08a2af1
+index 0000000..8f150d3
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1109 @@
+@@ -0,0 +1,1103 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -7130,12 +7130,9 @@ index 0000000..08a2af1
 +    // The mark for where the weapon in the hand aims: where the title's
 +    // camera points (a shot goes to what that looks at), as this view sees
 +    // it; until that is known, along the barrel.
-+    let aim = victory_gpu::vr::aims()[1].or_else(|| {
-+        (*TEST_RUN).then(|| victory_vr::math::Pose {
-+            pos: Vec3::new(0.2, -0.3, -0.4),
-+            rot: test_aim_turn(),
-+        })
-+    });
++    // The right controller's aim (with the left hand's part when both hands
++    // are on the weapon; a test run's stand-in when none is tracked).
++    let aim = crate::vrhands::right_aim();
 +    let armed = crate::vrguns::armed();
 +    let seen = |v: Vec3| -> [f32; 3] {
 +        std::array::from_fn(|i| rows[0][i] * v.x + rows[2][i] * v.y - rows[1][i] * v.z)
@@ -7234,9 +7231,6 @@ index 0000000..08a2af1
 +
 +/// The forward last written into the rendered camera frame.
 +static WRITTEN: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new([f32::NAN; 3]);
-+
-+static TEST_RUN: LazyLock<bool> =
-+    LazyLock::new(|| std::env::var_os("VICTORY_VR_TEST").is_some_and(|v| v == "1"));
 +
 +/// The turn to hand the title's look input for `block` so its camera comes
 +/// to point where it is wanted ([`head_view`]): once for each camera update
@@ -7575,10 +7569,10 @@ index 0000000..08a2af1
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..feebb08
+index 0000000..9301e29
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,796 @@
+@@ -0,0 +1,840 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -8166,6 +8160,12 @@ index 0000000..feebb08
 +
 +/// Takes `weapon` into the hand once the inventory has it.
 +fn equip(base: usize, ped: usize, weapon: u32) -> bool {
++    equip_at(base, ped, weapon, 0)
++}
++
++/// Takes `weapon` to the attach point `point` (0: the right hand) once the
++/// inventory has it.
++fn equip_at(base: usize, ped: usize, weapon: u32, point: i32) -> bool {
 +    // SAFETY: the title's own calls on the live player ped.
 +    unsafe {
 +        let has: extern "system" fn(usize, u32) -> usize = std::mem::transmute(base + HAS_WEAPON);
@@ -8179,7 +8179,7 @@ index 0000000..feebb08
 +        }
 +        let equip: extern "system" fn(usize, u32, u8, i32, u8, u8, u32) =
 +            std::mem::transmute(base + EQUIP);
-+        equip(ped, weapon, 1, 0, 1, 1, 0);
++        equip(ped, weapon, 1, point, 1, 1, 0);
 +    }
 +    true
 +}
@@ -8318,6 +8318,44 @@ index 0000000..feebb08
 +            _ => {}
 +        }
 +    }
++    // `VICTORY_VR_TEST_GUN2=<weapon hash, hex>` (a test run): once the first
++    // weapon is in the hand, a second is given and taken to the attach point
++    // `VICTORY_VR_TEST_GUN2_POINT` (default 1), to see whether the title
++    // carries a weapon in each hand.
++    static SECOND: std::sync::LazyLock<Option<(u32, i32)>> = std::sync::LazyLock::new(|| {
++        let text = std::env::var("VICTORY_VR_TEST_GUN2").ok()?;
++        let weapon = u32::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()?;
++        let point = std::env::var("VICTORY_VR_TEST_GUN2_POINT")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(1);
++        Some((weapon, point))
++    });
++    static SECOND_STEP: AtomicU32 = AtomicU32::new(0);
++    if let Some((weapon, point)) = *SECOND
++        && STEP.load(Ordering::Relaxed) == 2
++    {
++        let since = clock.wrapping_sub(ACTED.load(Ordering::Relaxed));
++        match SECOND_STEP.load(Ordering::Relaxed) {
++            0 if since > 3000 => {
++                ACTED.store(clock, Ordering::Relaxed);
++                give(base, ped, weapon);
++                SECOND_STEP.store(1, Ordering::Relaxed);
++            }
++            1 if since > 1000 => {
++                ACTED.store(clock, Ordering::Relaxed);
++                let took = equip_at(base, ped, weapon, point);
++                tracing::info!(
++                    weapon = format_args!("{weapon:#x}"),
++                    point,
++                    took,
++                    "vr: guns (test): a second weapon is taken to an attach point"
++                );
++                SECOND_STEP.store(2, Ordering::Relaxed);
++            }
++            _ => {}
++        }
++    }
 +    let carried = carried(base, ped);
 +    // Those in a hand (attach points 0 and 1; the others are worn: on the
 +    // back, in a holster) go with the hand.
@@ -8377,10 +8415,10 @@ index 0000000..feebb08
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..f568d66
+index 0000000..c41b82f
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,1003 @@
+@@ -0,0 +1,1083 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -8661,6 +8699,21 @@ index 0000000..f568d66
 +    static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 +    let t = BEGAN.elapsed().as_secs_f32() * std::f32::consts::TAU;
 +    let wave = Vec3::new(*WAVE * t.sin(), *WAVE * 0.5 * (2.0 * t).sin(), 0.0);
++    // `VICTORY_VR_TEST_TWO_HANDS=1`: the left hand is held 30 cm ahead of the
++    // right, a little up and to the left, as on a long gun's fore-end.
++    static BOTH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_TWO_HANDS").is_some_and(|v| v == "1")
++    });
++    if *BOTH {
++        let right = Vec3::new(0.2, -0.3, -0.4) + wave;
++        return [
++            Some(Tracked {
++                pos: right + Vec3::new(-0.03, 0.06, -0.30),
++                rot,
++            }),
++            Some(Tracked { pos: right, rot }),
++        ];
++    }
 +    [-0.2f32, 0.2].map(|x| {
 +        Some(Tracked {
 +            pos: Vec3::new(x, -0.3, -0.4)
@@ -8672,6 +8725,85 @@ index 0000000..f568d66
 +            rot,
 +        })
 +    })
++}
++
++/// The controllers' grip and aim poses as the head sees them, left and
++/// right; a test run's stand-ins when no controller is tracked.
++fn tracked() -> ([Option<Tracked>; 2], [Option<Tracked>; 2]) {
++    let hands = victory_gpu::vr::hands();
++    if hands.iter().any(Option::is_some) {
++        return (hands, victory_gpu::vr::aims());
++    }
++    // The stand-in hands point level, straight ahead.
++    let hands = test_hands();
++    let aims = hands.map(|hand| {
++        hand.map(|hand| Tracked {
++            pos: hand.pos,
++            rot: cam::test_aim_turn(),
++        })
++    });
++    (hands, aims)
++}
++
++/// Whether the left hand is on the weapon in the right (two hands on one weapon).
++static SUPPORTED: AtomicBool = AtomicBool::new(false);
++
++/// Two hands on one weapon: with a weapon in the right hand and the left
++/// hand on its barrel's line ahead of the right (within a hand's breadth of
++/// it to take hold, a little more to keep it), the barrel points from the
++/// right hand to the left, as a long gun held at its fore-end does, and
++/// keeps the right controller's roll. The right aim is given so; the rest
++/// is as it came.
++fn with_support(
++    hands: [Option<Tracked>; 2],
++    mut aims: [Option<Tracked>; 2],
++) -> [Option<Tracked>; 2] {
++    let on = (|| {
++        if !crate::vrguns::armed()
++            || victory_gpu::vr::setting("VICTORY_VR_TWO_HANDS", 1.0, 0.0..=1.0) < 0.5
++        {
++            return None;
++        }
++        let (left, right, aim) = (hands[0]?, hands[1]?, aims[1]?);
++        let barrel = aim.rot.rotate(Vec3::new(0.0, 0.0, -1.0));
++        let reach = left.pos - right.pos;
++        let along = reach.dot(barrel);
++        let beside = (reach - barrel * along).length();
++        let held = SUPPORTED.load(Ordering::Relaxed);
++        let on = if held {
++            along > 0.08 && beside < 0.20 && reach.length() < 0.9
++        } else {
++            along > 0.12 && beside < 0.10 && reach.length() < 0.9
++        };
++        if !on {
++            return None;
++        }
++        // The headset's axes: x right, y up, -z ahead.
++        let back = (reach * -1.0).normalized_or(Vec3::new(0.0, 0.0, 1.0));
++        let up = aim.rot.rotate(Vec3::new(0.0, 1.0, 0.0));
++        let side = up.cross(back).normalized_or(Vec3::new(1.0, 0.0, 0.0));
++        Some(Tracked {
++            pos: aim.pos,
++            rot: Quat::from_axes(side, back.cross(side), back),
++        })
++    })();
++    if SUPPORTED.swap(on.is_some(), Ordering::Relaxed) != on.is_some() {
++        tracing::info!(
++            on = on.is_some(),
++            "vr: guns: the left hand is on the weapon: the barrel points from the right hand to the left"
++        );
++    }
++    if on.is_some() {
++        aims[1] = on;
++    }
++    aims
++}
++
++/// The right controller's aim as the head sees it, with the left hand's
++/// part in it when both hands are on the weapon.
++pub(crate) fn right_aim() -> Option<Tracked> {
++    let (hands, aims) = tracked();
++    with_support(hands, aims)[1]
 +}
 +
 +fn targets(base: usize) -> Frame {
@@ -8695,13 +8827,9 @@ index 0000000..f568d66
 +fn targets_now(base: usize) -> Option<Frame> {
 +    let with_hands = victory_gpu::vr::setting("VICTORY_VR_HANDS", 1.0, 0.0..=1.0) >= 0.5;
 +    let with_body = victory_gpu::vr::setting("VICTORY_VR_BODY", 1.0, 0.0..=1.0) >= 0.5;
-+    let mut hands = [None, None];
-+    if with_hands {
-+        hands = victory_gpu::vr::hands();
-+        if hands.iter().all(Option::is_none) {
-+            hands = test_hands();
-+        }
-+    }
++    let (tracked, aims) = tracked();
++    let aims = with_support(tracked, aims);
++    let hands = if with_hands { tracked } else { [None, None] };
 +    if hands.iter().all(Option::is_none) && !with_body {
 +        return None;
 +    }
@@ -8762,16 +8890,6 @@ index 0000000..f568d66
 +        });
 +        (side.y.atan2(side.x) + *MORE, seated)
 +    });
-+    let mut aims = victory_gpu::vr::aims();
-+    if victory_gpu::vr::hands().iter().all(Option::is_none) {
-+        // The stand-in hands point level, straight ahead.
-+        aims = hands.map(|hand| {
-+            hand.map(|hand| Tracked {
-+                pos: hand.pos,
-+                rot: cam::test_aim_turn(),
-+            })
-+        });
-+    }
 +    let mut aims = aims.into_iter();
 +    let hands = hands.map(|hand| {
 +        let aim = aims.next().flatten().map(|aim| {
@@ -10521,7 +10639,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..66162f8 100644
+index cd346d4..53e4ece 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -10631,7 +10749,7 @@ index cd346d4..66162f8 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,176 @@ VICTORY_LOG=info
+@@ -518,6 +611,183 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -10788,6 +10906,13 @@ index cd346d4..66162f8 100644
 +# look, as before. Applies at once.
 +# label: VR aim with the gun
 +VICTORY_VR_AIM=1
++
++# Two hands on one gun: with a gun in your right hand, put your left hand on
++# its barrel's line ahead of the right hand (within about 10 cm) and the
++# barrel points from the right hand to the left, as when a long gun is held
++# at its fore-end. Move the left hand away to let go. Applies at once.
++# label: VR two-handed grip
++VICTORY_VR_TWO_HANDS=1
 +
 +# A mark in the headset's picture where the gun in your right hand is aiming,
 +# in place of the game's crosshair in the middle. 0: the game's crosshair, as

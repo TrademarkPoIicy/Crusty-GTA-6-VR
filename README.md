@@ -96,7 +96,9 @@ of a checkout a change does not fit.
 | VR settings menu from the controllers (right grip + left menu button; `F4` on the keyboard) | Works in test runs; not confirmed in the headset |
 | [Menyoo DX12](https://github.com/joeplenty/menyoo-dx12) mod menu shown in the headset | Built; not confirmed in the headset |
 | Crouch by headset height | Not working, off by default |
-| Two-handed grip, dual wielding, a crosshair that matches the gun | Not done yet |
+| Two-handed grip: the left hand on the barrel steers it | Works in test runs (pistol, assault rifle); not confirmed in the headset |
+| A crosshair where the gun aims | Works in test pictures; not confirmed in the headset |
+| Dual wielding | Not done: the game holsters a second gun instead of putting it in the left hand |
 
 In the headset, hold the right grip and press the left controller's menu button for the **VR settings menu**
 (on the keyboard: `F4`): the sticks select and change, X resets, B closes. HUD size, field of view, zoom, the
