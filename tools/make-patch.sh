@@ -12,7 +12,7 @@ commit=$(python3 -c 'import json,sys; print(next(p["commit"] for p in json.load(
 [ -n "$commit" ] || { echo "vr/ports.json names no commit for $id"; exit 1; }
 [ -z "$(git -C "$dev" status --porcelain)" ] || { echo "$dev has uncommitted changes: commit them first"; exit 1; }
 # Without the pages and tools that live in this repository, not in the port.
-git -C "$dev" diff --binary "$commit" HEAD -- . ':!README.md' ':!TODO.md' ':!.gitignore' ':!crusty' ':!crusty.sh' \
+git -C "$dev" diff --binary "$commit" HEAD -- . ':!TODO.md' ':!.gitignore' ':!crusty' ':!crusty.sh' \
   ':!install-crusty.sh' ':!get-crusty.sh' ':!scripts/vr-port.sh' ':!scripts/vr-deps.sh' ':!docs/VR-NOTES.md' \
   > "$here/vr/patches/$id.patch"
 echo "vr/patches/$id.patch: $(grep -c '^diff --git' "$here/vr/patches/$id.patch") files, from $(git -C "$dev" rev-parse --short HEAD)"

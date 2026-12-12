@@ -32,7 +32,8 @@ No game files are here, and no port's code either. You need your own copy of the
 
 ## Install
 
-Linux only. One line, in a terminal opened in the folder you want it in (for example `~/Games`):
+The launcher is for Linux. For Windows there is one port, by hand: [docs/WINDOWS.md](docs/WINDOWS.md). On Linux,
+one line, in a terminal opened in the folder you want it in (for example `~/Games`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/TrademarkPoIicy/Crusty-GTA-6-VR/main/get-crusty.sh | bash
@@ -69,6 +70,7 @@ Crusty keeps a VR change for each port it supports (`vr/patches/`) and a list of
 | --- | --- | --- |
 | [VIctory xmem](https://github.com/lobomfz/VIctory-xmem) | AMD | Works. Downloaded at the commit the VR change is made for. The only port VR has run on |
 | [LARP](https://github.com/larpcity/larp) | NVIDIA and AMD | Ported and it builds, but **it has never been started in VR**. No F1 menu or mod menu in the headset there. Expect the first run to need fixes |
+| [VODKA](https://github.com/skuza-oss/vodka) | NVIDIA and AMD, **on Windows** | Ported and it builds, but **it has never been started**, on Windows or anywhere. The Crusty launcher does not run on Windows: the steps are in [docs/WINDOWS.md](docs/WINDOWS.md) |
 | [victory-linux-nvidia](https://github.com/dfmbrollins/victory-linux-nvidia) | NVIDIA | Not yet. It has no look hook and its pad and present code differ; it needs someone with an NVIDIA card |
 | A port in a folder on your PC | any | Crusty tries each VR change it has on your checkout and changes nothing when none fits |
 

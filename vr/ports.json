@@ -146,6 +146,28 @@
       "needs_fsr": ""
     },
     {
+      "id": "vodka",
+      "name": "VODKA (Windows; builds, never run)",
+      "cards": "NVIDIA and AMD, on Windows",
+      "state": "windows",
+      "url": "https://github.com/skuza-oss/vodka",
+      "commit": "ad61e45734ef790fe2de3f16e425eb566e48fc2d",
+      "note": "For Windows, where this launcher does not run: the steps are in docs/WINDOWS.md. The VR mode is ported to it and it builds, but nobody has started it.",
+      "binary": "",
+      "game": "",
+      "vr_marker": "",
+      "steps": [],
+      "play_vr": {
+        "argv": [],
+        "env": {}
+      },
+      "play_flat": {
+        "argv": [],
+        "env": {}
+      },
+      "needs_fsr": ""
+    },
+    {
       "id": "victory-linux-nvidia",
       "name": "victory-linux-nvidia (NVIDIA)",
       "cards": "NVIDIA",

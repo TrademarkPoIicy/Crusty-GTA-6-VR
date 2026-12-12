@@ -58,7 +58,7 @@ class Port:
     id: str
     name: str
     cards: str
-    state: str  # "works", "untested" (VR builds in it, never run), "not-yet" (no VR change) or "folder"
+    state: str  # "works", "untested" (VR builds in it, never run), "not-yet" (no VR change), "windows" (not for this launcher) or "folder"
     note: str
     url: str = ""
     commit: str = ""
@@ -88,6 +88,8 @@ def port_folder(config: Config, port: Port) -> Path | None:
 def check_port(folder: Path | None, port: Port) -> tuple[bool, str]:
     if port.state == "not-yet":
         return False, "There is no VR change for this port yet"
+    if port.state == "windows":
+        return False, "This port is for Windows: see docs/WINDOWS.md"
     if folder is None:
         return False, "Choose the port's folder"
     if port.state == "folder":

@@ -62,6 +62,8 @@ it on.
 
 - [ ] LARP: the VR change builds but has never been run. First things to check: whether the headset runtime is reachable inside umu's container, whether the VR pass compiles with the prefix's shader compiler, the camera and first-person hooks next to LARP's own first person and field of view
 - [ ] LARP on Windows: the same program should work there with `openxr_loader.dll` beside `larp.exe` and `LARP_VR=1`; never tried
+- [ ] VODKA on Windows: the VR change builds but has never been run. First things to check: the OpenXR session on a native runtime (SteamVR, Meta Link, Virtual Desktop), the picture's format and size, the camera hooks next to VODKA's own first person
+- [ ] A launcher for Windows (today VODKA's VR is set up by hand, `docs/WINDOWS.md`), or prebuilt programs so nobody has to build
 - [ ] Every other port still needs a VR change made (`vr/patches/`)
 - [ ] victory-linux-nvidia: no look hook, different pad and present code; needs porting and someone with an NVIDIA card to test
 - [ ] Newer commits of the supported port: its VR change is made for one pinned commit, and three files conflict at the port's newest
