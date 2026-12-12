@@ -7,7 +7,80 @@
       "state": "works",
       "url": "https://github.com/lobomfz/VIctory-xmem",
       "commit": "6d35379e9622b490ffcd1ff6b77da212c4554aa5",
-      "note": "Downloaded for you at the commit the VR change is made for. The only port VR has run on so far."
+      "note": "Downloaded for you at the commit the VR change is made for. The only port VR has run on so far.",
+      "binary": "target/x86_64-pc-windows-msvc/release/victory.exe",
+      "game": "run.conf",
+      "vr_marker": "run.sh",
+      "steps": [
+        {
+          "id": "setup",
+          "title": "Driver, Direct3D layer and the port itself",
+          "detail": "Downloads and builds what the port runs on, and the port (long, about 9 GB)",
+          "argv": [
+            "./setup.sh"
+          ],
+          "made": "{binary}",
+          "after_vr": true
+        },
+        {
+          "id": "fsr4",
+          "title": "FSR 4",
+          "detail": "The upscaler VR needs",
+          "argv": [
+            "./setup.sh",
+            "fsr4"
+          ],
+          "made": "deps/fsr4/amd_fidelityfx_upscaler_dx12.dll"
+        },
+        {
+          "id": "openxr",
+          "title": "OpenXR loader",
+          "detail": "Builds the loader the game talks to the headset with",
+          "argv": [
+            "{crusty}/scripts/vr-deps.sh",
+            "install",
+            "{port}"
+          ],
+          "made": "deps/openxr/openxr_loader.dll"
+        },
+        {
+          "id": "shaders",
+          "title": "Shaders",
+          "detail": "Translates the game's shaders (needs the game folder)",
+          "argv": [
+            "./run.sh",
+            "shaders"
+          ],
+          "made": "local/cache/shaders/*"
+        },
+        {
+          "id": "warm",
+          "title": "Pipelines",
+          "detail": "Prepares the pipelines so play does not stutter (about 8 GB)",
+          "argv": [
+            "./run.sh",
+            "warm"
+          ],
+          "made": "local/cache/pipelines/*"
+        }
+      ],
+      "play_vr": {
+        "argv": [
+          "./run.sh",
+          "play",
+          "VICTORY_VR=1"
+        ],
+        "env": {}
+      },
+      "play_flat": {
+        "argv": [
+          "./run.sh",
+          "play",
+          "VICTORY_VR=0"
+        ],
+        "env": {}
+      },
+      "needs_fsr": "VICTORY_FSR"
     },
     {
       "id": "victory-linux-nvidia",
@@ -16,7 +89,20 @@
       "state": "not-yet",
       "url": "https://github.com/dfmbrollins/victory-linux-nvidia",
       "commit": "",
-      "note": "No VR change for this port yet: it has no look hook and its pad and present code differ. It needs someone with an NVIDIA card."
+      "note": "No VR change for this port yet: it has no look hook and its pad and present code differ. It needs someone with an NVIDIA card.",
+      "binary": "",
+      "game": "",
+      "vr_marker": "",
+      "steps": [],
+      "play_vr": {
+        "argv": [],
+        "env": {}
+      },
+      "play_flat": {
+        "argv": [],
+        "env": {}
+      },
+      "needs_fsr": ""
     },
     {
       "id": "folder",
@@ -25,7 +111,80 @@
       "state": "folder",
       "url": "",
       "commit": "",
-      "note": "A git checkout of any port you already have. Crusty tries each VR change it has on it and changes nothing when none fits."
+      "note": "A git checkout of a port you already have, laid out like the first port in this list. Crusty tries each VR change it has on it and changes nothing when none fits.",
+      "binary": "target/x86_64-pc-windows-msvc/release/victory.exe",
+      "game": "run.conf",
+      "vr_marker": "run.sh",
+      "steps": [
+        {
+          "id": "setup",
+          "title": "Driver, Direct3D layer and the port itself",
+          "detail": "Downloads and builds what the port runs on, and the port (long, about 9 GB)",
+          "argv": [
+            "./setup.sh"
+          ],
+          "made": "{binary}",
+          "after_vr": true
+        },
+        {
+          "id": "fsr4",
+          "title": "FSR 4",
+          "detail": "The upscaler VR needs",
+          "argv": [
+            "./setup.sh",
+            "fsr4"
+          ],
+          "made": "deps/fsr4/amd_fidelityfx_upscaler_dx12.dll"
+        },
+        {
+          "id": "openxr",
+          "title": "OpenXR loader",
+          "detail": "Builds the loader the game talks to the headset with",
+          "argv": [
+            "{crusty}/scripts/vr-deps.sh",
+            "install",
+            "{port}"
+          ],
+          "made": "deps/openxr/openxr_loader.dll"
+        },
+        {
+          "id": "shaders",
+          "title": "Shaders",
+          "detail": "Translates the game's shaders (needs the game folder)",
+          "argv": [
+            "./run.sh",
+            "shaders"
+          ],
+          "made": "local/cache/shaders/*"
+        },
+        {
+          "id": "warm",
+          "title": "Pipelines",
+          "detail": "Prepares the pipelines so play does not stutter (about 8 GB)",
+          "argv": [
+            "./run.sh",
+            "warm"
+          ],
+          "made": "local/cache/pipelines/*"
+        }
+      ],
+      "play_vr": {
+        "argv": [
+          "./run.sh",
+          "play",
+          "VICTORY_VR=1"
+        ],
+        "env": {}
+      },
+      "play_flat": {
+        "argv": [
+          "./run.sh",
+          "play",
+          "VICTORY_VR=0"
+        ],
+        "env": {}
+      },
+      "needs_fsr": "VICTORY_FSR"
     }
   ]
 }

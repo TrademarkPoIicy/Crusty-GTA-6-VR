@@ -7,7 +7,12 @@ from crusty_vr import core
 
 
 def port(state, id="x"):
-    return core.Port(id, "X", "any", state, "")
+    real = core.load_ports()[0]
+    return core.Port(id, "X", "any", state, "", binary=real.binary, game=real.game, vr_marker=real.vr_marker,
+                     steps=real.steps, play_vr=real.play_vr, play_flat=real.play_flat, needs_fsr=real.needs_fsr)
+
+
+BINARY = core.load_ports()[0].binary
 
 
 class CoreTests(unittest.TestCase):
@@ -91,14 +96,21 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn("download", by_id)
         self.assertFalse(core.step_done(config, folder, p, by_id["vr"]))
         self.assertFalse(core.step_done(config, folder, p, by_id["setup"]))
-        (folder / core.BINARY).parent.mkdir(parents=True)
-        (folder / core.BINARY).write_text("")
+        (folder / BINARY).parent.mkdir(parents=True)
+        (folder / BINARY).write_text("")
         self.assertTrue(core.step_done(config, folder, p, by_id["setup"]))
         self.assertFalse(core.step_done(config, folder, p, by_id["warm"]))
         core.mark_done(config, folder, by_id["warm"])
         core.mark_done(config, folder, by_id["warm"])
-        self.assertTrue(core.step_done(config, folder, p, by_id["warm"]))
         self.assertEqual(config.done[str(folder)], ["warm"])
+        # What the port's list says a step makes decides, not the note.
+        self.assertFalse(core.step_done(config, folder, p, by_id["warm"]))
+        (folder / "local/cache/pipelines/a").mkdir(parents=True)
+        self.assertTrue(core.step_done(config, folder, p, by_id["warm"]))
+        noted = core.Step("other", "Other", "", ("true",))
+        self.assertFalse(core.step_done(config, folder, p, noted))
+        core.mark_done(config, folder, noted)
+        self.assertTrue(core.step_done(config, folder, p, noted))
         self.assertFalse(core.step_done(config, folder, p, by_id["shaders"]))
         (folder / "local/cache/shaders/key").mkdir(parents=True)
         self.assertTrue(core.step_done(config, folder, p, by_id["shaders"]))
@@ -108,8 +120,8 @@ class CoreTests(unittest.TestCase):
         config = core.Config()
         p = port("folder")
         by_id = {s.id: s for s in core.steps(folder, p)}
-        (folder / core.BINARY).parent.mkdir(parents=True)
-        (folder / core.BINARY).write_text("")
+        (folder / BINARY).parent.mkdir(parents=True)
+        (folder / BINARY).write_text("")
         core.mark_done(config, folder, by_id["vr"])
         self.assertFalse(core.step_done(config, folder, p, by_id["setup"]))
         core.mark_done(config, folder, by_id["setup"])
@@ -129,9 +141,22 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(any("Not installed" in w for w in why))
         self.assertTrue(any("game" in w for w in why))
 
-    def test_play_argv(self):
-        self.assertEqual(core.play_argv(True)[-1], "VICTORY_VR=1")
-        self.assertEqual(core.play_argv(False)[-1], "VICTORY_VR=0")
+    def test_play_fills_the_ports_command(self):
+        p = core.Port("x", "X", "any", "works", "", binary="b.exe",
+                      play_vr={"argv": ["linux/run.sh", "{game}"], "env": {"X_VR": "1", "X_DIR": "{port}/d"}},
+                      play_flat={"argv": ["linux/run.sh", "{game}"], "env": {}})
+        argv, env = core.play(Path("/p"), p, "/g", True)
+        self.assertEqual(argv, ("linux/run.sh", "/g"))
+        self.assertEqual(env, {"X_VR": "1", "X_DIR": "/p/d"})
+        self.assertEqual(core.play(Path("/p"), p, "/g", False)[1], {})
+        real = core.load_ports()[0]
+        self.assertEqual(core.play(Path("/p"), real, "/g", True)[0][-1], "VICTORY_VR=1")
+        self.assertEqual(core.play(Path("/p"), real, "/g", False)[0][-1], "VICTORY_VR=0")
+
+    def test_a_port_without_commands_cannot_play(self):
+        p = core.Port("x", "X", "any", "works", "")
+        self.assertFalse(core.flat_ready(self.tmp, p))
+        self.assertTrue(any("no way to start" in w for w in core.vr_blockers(core.Config(), self.tmp, p)))
 
 
 if __name__ == "__main__":

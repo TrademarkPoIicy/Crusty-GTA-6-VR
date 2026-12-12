@@ -13,7 +13,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GAME_EXE = "game_scarlett_master.exe"
-BINARY = "target/x86_64-pc-windows-msvc/release/victory.exe"
 
 
 def config_path() -> Path:
@@ -28,6 +27,7 @@ class Config:
     game: str = ""
     done: dict[str, list[str]] = field(default_factory=dict)
     stale: dict[str, list[str]] = field(default_factory=dict)
+    rebuilds: tuple = ("setup", "build")  # step ids that build the port again
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
@@ -48,7 +48,8 @@ class Config:
         path = path or config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_suffix(".part")
-        part.write_text(json.dumps(self.__dict__, indent=2) + "\n")
+        keep = {k: v for k, v in self.__dict__.items() if k != "rebuilds"}
+        part.write_text(json.dumps(keep, indent=2) + "\n")
         part.replace(path)
 
 
@@ -61,11 +62,20 @@ class Port:
     note: str
     url: str = ""
     commit: str = ""
+    # How this port is driven. In argv and paths: {port} its folder, {crusty}
+    # this folder, {game} the game folder, {binary} the path below.
+    binary: str = ""  # the built program, from the port's folder
+    game: str = ""  # "run.conf": GAME= is written there; else the game folder goes in by {game}
+    vr_marker: str = ""  # a file of the port that names VR once the VR change is in
+    steps: tuple = ()  # after the download and the VR change: dicts id, title, detail, argv, made, after_vr
+    play_vr: dict = field(default_factory=dict)  # argv and env
+    play_flat: dict = field(default_factory=dict)
+    needs_fsr: str = ""  # a run.conf setting that must be on for VR
 
 
 def load_ports(path: Path | None = None) -> list[Port]:
     data = json.loads((path or ROOT / "vr" / "ports.json").read_text())
-    return [Port(**p) for p in data["ports"]]
+    return [Port(**{**p, "steps": tuple(p.get("steps", ()))}) for p in data["ports"]]
 
 
 def port_folder(config: Config, port: Port) -> Path | None:
@@ -83,7 +93,7 @@ def check_port(folder: Path | None, port: Port) -> tuple[bool, str]:
     if port.state == "folder":
         if not (folder / "run.sh").is_file() or not (folder / "setup.sh").is_file():
             return False, f"{folder} is not a port of the game (no run.sh and setup.sh)"
-        if has_vr(folder):
+        if has_vr(folder, port):
             return True, f"{folder} (VR is in it)"
         return True, f"{folder} (VR is added to it when you install, if a VR change fits)"
     if not (folder / "run.sh").is_file():
@@ -91,18 +101,23 @@ def check_port(folder: Path | None, port: Port) -> tuple[bool, str]:
     return True, str(folder)
 
 
-def has_vr(folder: Path) -> bool:
+def has_vr(folder: Path, port: Port) -> bool:
     try:
-        return "VICTORY_VR" in (folder / "run.sh").read_text(errors="replace")
+        return "_VR" in (folder / (port.vr_marker or "run.sh")).read_text(errors="replace")
     except OSError:
         return False
+
+
+def fill(text: str, folder: Path, port: Port, game: str = "") -> str:
+    return (text.replace("{port}", str(folder)).replace("{crusty}", str(ROOT))
+            .replace("{game}", game).replace("{binary}", port.binary))
 
 
 def vr_current(folder: Path, port: Port) -> bool:
     """Whether the port has the VR change this copy of Crusty carries: for a
     downloaded port by the note the change leaves, else by its run.sh."""
     if port.state == "folder":
-        return has_vr(folder)
+        return has_vr(folder, port)
     patch = ROOT / "vr" / "patches" / f"{port.id}.patch"
     try:
         mark = (folder / ".git" / "crusty-vr").read_text().strip()
@@ -167,45 +182,42 @@ class Step:
     at_root: bool = False  # runs in Crusty's folder, not the port's (which may not be there yet)
 
 
-def steps(folder: Path, port: Port) -> list[Step]:
-    """Everything between nothing and Play, in order."""
+def steps(folder: Path, port: Port, game: str = "") -> list[Step]:
+    """Everything between nothing and Play, in order: the download and the
+    VR change, then the port's own steps (vr/ports.json)."""
     tool = str(ROOT / "scripts")
-    first = []
+    out = []
     if port.state != "folder":
-        first.append(Step("download", "The port", "Downloads the port's code", (f"{tool}/vr-port.sh", "fetch", port.id), True))
-    return first + [
-        Step("vr", "VR mode in the port", "Puts the VR change into the port's code",
-             (f"{tool}/vr-port.sh", "apply", str(folder)), True),
-        Step("setup", "Driver, Direct3D layer and the port itself",
-             "Downloads and builds what the port runs on, and the port (long, about 9 GB)",
-             ("./setup.sh",)),
-        Step("fsr4", "FSR 4", "The upscaler VR needs", ("./setup.sh", "fsr4")),
-        Step("openxr", "OpenXR loader", "Builds the loader the game talks to the headset with",
-             (f"{tool}/vr-deps.sh", "install", str(folder)), True),
-        Step("shaders", "Shaders", "Translates the game's shaders (needs the game folder)",
-             ("./run.sh", "shaders")),
-        Step("warm", "Pipelines", "Prepares the pipelines so play does not stutter (about 8 GB)",
-             ("./run.sh", "warm")),
-    ]
+        out.append(Step("download", "The port", "Downloads the port's code", (f"{tool}/vr-port.sh", "fetch", port.id), True))
+    out.append(Step("vr", "VR mode in the port", "Puts the VR change into the port's code",
+                    (f"{tool}/vr-port.sh", "apply", str(folder)), True))
+    for step in port.steps:
+        out.append(Step(step["id"], step["title"], step["detail"],
+                        tuple(fill(a, folder, port, game) for a in step["argv"])))
+    return out
+
+
+def _made(folder: Path, port: Port, pattern: str) -> bool:
+    """Whether what a step makes is there: a path, or a folder with entries ("dir/*")."""
+    pattern = fill(pattern, folder, port)
+    if pattern.endswith("/*"):
+        return _has_entries(folder / pattern[:-2])
+    return (folder / pattern).exists()
 
 
 def step_done(config: Config, folder: Path, port: Port, step: Step) -> bool:
-    """Whether a step needs no run: by what is on disk where that can be
-    seen, else by the note kept when it last finished here."""
+    """Whether a step needs no run: by what is on disk where the port's list
+    says what it makes, else by the note kept when it last finished here."""
     if step.id == "download":
-        return (folder / "run.sh").is_file()
+        return (folder / "run.sh").is_file() or (folder / "linux").is_dir()
     if step.id == "vr":
         return vr_current(folder, port)
-    if step.id == "setup":
-        # A build from before the VR change went in does not count.
-        return (folder / BINARY).is_file() and "vr" not in config.stale.get(str(folder), [])
-    if step.id == "fsr4":
-        return (folder / "deps/fsr4/amd_fidelityfx_upscaler_dx12.dll").is_file()
-    if step.id == "openxr":
-        return (folder / "deps/openxr/openxr_loader.dll").is_file()
-    made = {"shaders": "local/cache/shaders", "warm": "local/cache/pipelines"}.get(step.id)
-    if made and _has_entries(folder / made):
-        return True
+    spec = next((s for s in port.steps if s["id"] == step.id), {})
+    # A build from before the VR change went in does not count.
+    if spec.get("after_vr") and "vr" in config.stale.get(str(folder), []):
+        return False
+    if spec.get("made"):
+        return _made(folder, port, spec["made"])
     return step.id in config.done.get(str(folder), [])
 
 
@@ -223,7 +235,7 @@ def mark_done(config: Config, folder: Path, step: Step) -> None:
     stale = config.stale.setdefault(str(folder), [])
     if step.id == "vr" and "vr" not in stale:
         stale.append("vr")  # the port must be built again with the change in it
-    if step.id == "setup" and "vr" in stale:
+    if step.id != "vr" and "vr" in stale and step.id in config.rebuilds:
         stale.remove("vr")
 
 
@@ -245,19 +257,29 @@ def vr_blockers(config: Config, folder: Path, port: Port) -> list[str]:
     for step in steps(folder, port):
         if not step_done(config, folder, port, step):
             why.append(f"Not installed yet: {step.title}")
+    if not port.play_vr.get("argv"):
+        why.append("This port has no way to start in VR yet")
     ok, text = check_game(config.game)
     if not ok:
         why.append(text)
-    if (folder / "run.conf").is_file() and read_setting(folder, "VICTORY_FSR") in ("", "0"):
-        why.append("FSR is off in run.conf (VR needs VICTORY_FSR=performance, balanced or quality)")
+    if port.needs_fsr and (folder / "run.conf").is_file() and read_setting(folder, port.needs_fsr) in ("", "0"):
+        why.append(f"FSR is off in run.conf (VR needs {port.needs_fsr}=performance, balanced or quality)")
     ok, text = headset_runtime()
     if not ok:
         why.append(text)
     return why
 
 
-def play_argv(vr: bool) -> tuple[str, ...]:
-    return ("./run.sh", "play", f"VICTORY_VR={1 if vr else 0}")
+def play(folder: Path, port: Port, game: str, vr: bool) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The command that starts the game, and what it adds to the environment."""
+    how = port.play_vr if vr else port.play_flat
+    argv = tuple(fill(a, folder, port, game) for a in how.get("argv", ()))
+    env = {k: fill(v, folder, port, game) for k, v in how.get("env", {}).items()}
+    return argv, env
+
+
+def flat_ready(folder: Path, port: Port) -> bool:
+    return bool(port.binary and port.play_flat.get("argv")) and (folder / port.binary).is_file()
 
 
 STOP = "pkill -TERM -f 'victory\\.exe run'; sleep 4; systemctl --user stop 'um-play-*.scope' 2>/dev/null; true"

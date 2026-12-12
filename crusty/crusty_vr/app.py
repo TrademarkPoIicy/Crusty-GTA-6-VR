@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -187,7 +189,7 @@ class Window(Adw.ApplicationWindow):
             self.vr_row.set_subtitle(f"Ready: {core.headset_runtime()[1]}")
             self.vr_icon.set_from_icon_name(OK_ICON)
         self.play_vr.set_sensitive(idle and not why)
-        flat_ready = port_ok and game_ok and folder is not None and (folder / core.BINARY).is_file()
+        flat_ready = port_ok and game_ok and folder is not None and core.flat_ready(folder, port)
         self.play_flat.set_sensitive(idle and flat_ready)
         self.stop_button.set_sensitive(self.busy != "")
 
@@ -213,7 +215,7 @@ class Window(Adw.ApplicationWindow):
         else:
             self.config.game = path
             folder = self.folder()
-            if core.check_game(path)[0] and folder is not None and (folder / "run.sh").is_file():
+            if core.check_game(path)[0] and folder is not None and self.writes_game(folder):
                 core.write_game(folder, path)
         self.config.save()
         self.refresh()
@@ -225,13 +227,16 @@ class Window(Adw.ApplicationWindow):
         buffer.insert(buffer.get_end_iter(), text)
         self.log.scroll_to_mark(buffer.create_mark(None, buffer.get_end_iter(), False), 0, False, 0, 0)
 
-    def run(self, argv, folder: Path, after) -> None:
+    def writes_game(self, folder: Path) -> bool:
+        return self.port().game == "run.conf" and (folder / "run.sh").is_file()
+
+    def run(self, argv, folder: Path, after, env=None) -> None:
         """Starts a command in the port's folder; its output goes to the
         window and `after(exit code)` is called when it ends."""
         self.say(f"\n$ {' '.join(argv)}\n")
         try:
             self.process = subprocess.Popen(
-                list(argv), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                list(argv), cwd=folder, env={**os.environ, **(env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
             )
         except OSError as error:
@@ -267,7 +272,8 @@ class Window(Adw.ApplicationWindow):
 
     def next_step(self, folder: Path) -> None:
         port = self.port()
-        step = next((s for s in core.steps(folder, port) if not core.step_done(self.config, folder, port, s)), None)
+        step = next((s for s in core.steps(folder, port, self.config.game)
+                     if not core.step_done(self.config, folder, port, s)), None)
         if step is None:
             self.finish("Everything is installed")
             return
@@ -291,7 +297,7 @@ class Window(Adw.ApplicationWindow):
             icon.set_from_icon_name(OK_ICON)
             self.next_step(folder)
 
-        if (folder / "run.sh").is_file():
+        if self.writes_game(folder):
             core.write_game(folder, self.config.game)
         self.run(step.argv, core.ROOT if step.at_root else folder, after)
 
@@ -304,14 +310,17 @@ class Window(Adw.ApplicationWindow):
             return
         self.busy = "play"
         self.refresh()
-        self.run(core.play_argv(vr), folder, lambda code: self.finish(f"The game closed (exit code {code})"))
+        if self.writes_game(folder):
+            core.write_game(folder, self.config.game)
+        argv, env = core.play(folder, self.port(), self.config.game, vr)
+        self.run(argv, folder, lambda code: self.finish(f"The game closed (exit code {code})"), env)
 
     def on_stop(self, *_):
         was = self.busy
         self.busy = ""
         if self.process is not None:
             try:
-                self.process.terminate()
+                os.killpg(self.process.pid, signal.SIGTERM)  # the command and what it started
             except OSError:
                 pass
         subprocess.Popen(["sh", "-c", core.STOP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -331,8 +340,6 @@ def save_picture(window: Gtk.Window, path: str) -> bool:
 
 
 def main() -> int:
-    import os
-
     app = Adw.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def activate(a):
