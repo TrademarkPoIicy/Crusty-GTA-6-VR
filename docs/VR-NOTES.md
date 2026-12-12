@@ -232,3 +232,6 @@ an instance of the game runs.
   Hawk & Little .38 `b0942fb7`.
 - `equip(ped, weapon, 1, point, 1, 1, 0)` with point 1 for a second handgun: the weapon came to attach point 2 (a
   holster); the right hand kept the first. The title does not carry one in each hand by that call.
+- The left hand's place: `vrguns::SUPPORT`, the animated left hand seen from the weapon while the title aims it
+  (`set_matrix`, with `hand_now(0)`); `pose_player` solves the right arm first and puts the left wrist at the drawn
+  weapon times that place (`move_arm`'s `hold`).

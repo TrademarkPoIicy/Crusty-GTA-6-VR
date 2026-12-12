@@ -7569,10 +7569,10 @@ index 0000000..8f150d3
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..9301e29
+index 0000000..4fe8e5a
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,890 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7618,6 +7618,19 @@ index 0000000..9301e29
 +    at: std::time::Instant,
 +}
 +static LIE: Mutex<[Option<Held>; 2]> = Mutex::new([None, None]);
++
++/// The left hand on the right hand's weapon as the title's animation has
++/// it: for which weapon, the hand bone's rotation and place seen from the
++/// weapon, and when that was last seen.
++static SUPPORT: Mutex<Option<(usize, Quat, Vec3, std::time::Instant)>> = Mutex::new(None);
++
++/// Where the left hand holds the right hand's weapon (the hand bone's
++/// rotation and place, seen from the weapon), once the title's own
++/// animation has shown it for this weapon.
++pub(crate) fn support_in_weapon() -> Option<(Quat, Vec3)> {
++    let (object, lie, place, _) = (*SUPPORT.lock().unwrap_or_else(|e| e.into_inner()))?;
++    (object == CARRIED[1].load(Ordering::Relaxed)).then_some((lie, place))
++}
 +
 +/// How the weapon in the left (0) or right (1) hand sits in the hand bone
 +/// (its rotation and its origin there), while there is one.
@@ -7890,6 +7903,43 @@ index 0000000..9301e29
 +        .normalized();
 +    let place_now = animated.inverse().rotate(from_hand);
 +    let (lie, place) = held_as(which, entity, lie_now, place_now);
++    // Where the title's animation has the left hand on the right hand's
++    // weapon while it aims it (seen from the weapon): the place the left
++    // hand takes when both hands are on it.
++    if which == 1
++        && AIMING.load(Ordering::Relaxed)
++        && let Some(left) = crate::vrhands::hand_now(0)
++    {
++        let (left_at, left_turned) = left.animated;
++        let in_ped_weapon = ped.inverse().after(weapon).normalized();
++        let off = left_at - in_ped(at - hand.origin);
++        if off.length() < 0.6 {
++            let now = (
++                in_ped_weapon.inverse().after(left_turned).normalized(),
++                in_ped_weapon.inverse().rotate(off),
++            );
++            let mut support = SUPPORT.lock().unwrap_or_else(|e| e.into_inner());
++            *support = Some(match *support {
++                // Drawn slowly towards what is seen, so a shot's play does not shake it.
++                Some((object, lie, place, _)) if object == entity => {
++                    let between = lie.inverse().after(now.0).normalized();
++                    let far = 2.0 * between.w.abs().min(1.0).acos() > 0.35
++                        || (now.1 - place).length() > 0.08;
++                    if far {
++                        (entity, now.0, now.1, std::time::Instant::now())
++                    } else {
++                        (
++                            entity,
++                            lie,
++                            place + (now.1 - place) * 0.05,
++                            std::time::Instant::now(),
++                        )
++                    }
++                }
++                _ => (entity, now.0, now.1, std::time::Instant::now()),
++            });
++        }
++    }
 +    // The weapon in the drawn hand by that grip.
 +    let (drawn_at, drawn) = hand.drawn;
 +    let turned = ped.after(drawn.after(lie)).normalized();
@@ -8415,10 +8465,10 @@ index 0000000..9301e29
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..c41b82f
+index 0000000..7498b13
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,1083 @@
+@@ -0,0 +1,1139 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -8770,13 +8820,33 @@ index 0000000..c41b82f
 +        let along = reach.dot(barrel);
 +        let beside = (reach - barrel * along).length();
 +        let held = SUPPORTED.load(Ordering::Relaxed);
++        // The place the title's animation gives the left hand on this
++        // weapon, as the head sees it (the weapon's origin is at the right
++        // controller): reaching for that takes hold too.
++        let to_place = crate::vrguns::support_in_weapon().map(|(_, at)| {
++            let axis = crate::vrguns::barrel_axis(1);
++            let up = Vec3::new(0.0, 0.0, 1.0);
++            let top = aim.rot.rotate(Vec3::new(0.0, 1.0, 0.0));
++            let place = right.pos
++                + barrel * at.dot(axis)
++                + top.cross(barrel) * at.dot(up.cross(axis))
++                + top * at.dot(up);
++            (left.pos - place).length()
++        });
 +        let on = if held {
-+            along > 0.08 && beside < 0.20 && reach.length() < 0.9
++            (along > 0.08 && beside < 0.20 && reach.length() < 0.9)
++                || to_place.is_some_and(|d| d < 0.22)
 +        } else {
-+            along > 0.12 && beside < 0.10 && reach.length() < 0.9
++            (along > 0.12 && beside < 0.10 && reach.length() < 0.9)
++                || to_place.is_some_and(|d| d < 0.13)
 +        };
 +        if !on {
 +            return None;
++        }
++        // Hands close together (a pistol's support hand) do not steer the
++        // barrel: the line between them is too short to aim by.
++        if along <= 0.12 {
++            return Some(aim);
 +        }
 +        // The headset's axes: x right, y up, -z ahead.
 +        let back = (reach * -1.0).normalized_or(Vec3::new(0.0, 0.0, 1.0));
@@ -9027,7 +9097,14 @@ index 0000000..c41b82f
 +///
 +/// # Safety
 +/// As [`Buffer::turn`]; `arm` and `head` are of the buffer's skeleton.
-+unsafe fn move_arm(buffer: &mut Buffer, arm: &Arm, head: Vec3, left: bool, to: Target) -> bool {
++unsafe fn move_arm(
++    buffer: &mut Buffer,
++    arm: &Arm,
++    head: Vec3,
++    left: bool,
++    to: Target,
++    hold: Option<(Vec3, Quat)>,
++) -> bool {
 +    // SAFETY: the caller's promise, for every read and turn below.
 +    unsafe {
 +        let (Some(shoulder), Some(elbow), Some(wrist)) = (
@@ -9068,10 +9145,12 @@ index 0000000..c41b82f
 +                Ordering::Relaxed,
 +            );
 +        }
-+        let goal = match gripped {
++        let goal = match (hold, gripped) {
++            // The hand goes where it is to hold (the other hand's weapon).
++            (Some((wrist, _)), _) => wrist,
 +            // The weapon's own origin (its grip) at the controller.
-+            Some((_, to_weapon)) => head + to.palm - to_weapon,
-+            None => head + to.palm - knuckles * WRIST_TO_PALM,
++            (None, Some((_, to_weapon))) => head + to.palm - to_weapon,
++            (None, None) => head + to.palm - knuckles * WRIST_TO_PALM,
 +        };
 +        if !(0.05..=1.0).contains(&upper)
 +            || !(0.05..=1.0).contains(&lower)
@@ -9123,7 +9202,9 @@ index 0000000..c41b82f
 +            let wanted = Quat::facing(knuckles, to.across);
 +            buffer.turn(&whole[2..], wrist, wanted.after(lies.inverse()));
 +        }
-+        if let Some((wanted, _)) = gripped
++        if let Some(wanted) = hold
++            .map(|(_, turned)| turned)
++            .or(gripped.map(|(wanted, _)| wanted))
 +            && let (Some(wrist), Some(now)) = (buffer.position(arm.hand), buffer.rotation(arm.hand))
 +        {
 +            buffer.turn(&whole[2..], wrist, wanted.after(now.inverse()));
@@ -9181,10 +9262,35 @@ index 0000000..c41b82f
 +            _ => {}
 +        }
 +        let mut moved = 0;
-+        for (i, (arm, to)) in rig.arms.iter().zip(frame.hands).enumerate() {
-+            if let (Some(arm), Some(to)) = (arm, to) {
-+                moved += u32::from(move_arm(pose, arm, head, i == 0, to));
-+            }
++        // With both hands on the right hand's weapon the right arm goes
++        // first, and the left hand then takes the place on the weapon the
++        // title's own animation gives it (by the weapon's fore-end, its
++        // grip, whatever is fitted), where that is known.
++        let support = SUPPORTED
++            .load(Ordering::Relaxed)
++            .then(crate::vrguns::support_in_weapon)
++            .flatten()
++            .zip(crate::vrguns::lie_in_hand(1));
++        let order = if support.is_some() { [1, 0] } else { [0, 1] };
++        for i in order {
++            let (Some(arm), Some(to)) = (rig.arms[i].as_ref(), frame.hands[i]) else {
++                continue;
++            };
++            let hold = (i == 0)
++                .then(|| {
++                    let ((left_lie, left_at), (lie, place)) = support?;
++                    let right = rig.arms[1].as_ref()?.hand;
++                    let (at, turned) = (pose.position(right)?, pose.rotation(right)?);
++                    // The weapon as it is drawn in the right hand.
++                    let weapon = turned.after(lie).normalized();
++                    let origin = at + turned.rotate(place);
++                    Some((
++                        origin + weapon.rotate(left_at),
++                        weapon.after(left_lie).normalized(),
++                    ))
++                })
++                .flatten();
++            moved += u32::from(move_arm(pose, arm, head, i == 0, to, hold));
 +        }
 +        Some((animated, moved))
 +    }
