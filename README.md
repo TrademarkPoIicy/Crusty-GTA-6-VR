@@ -68,6 +68,7 @@ Crusty keeps a VR change for each port it supports (`vr/patches/`) and a list of
 | Port | Cards | VR |
 | --- | --- | --- |
 | [VIctory xmem](https://github.com/lobomfz/VIctory-xmem) | AMD | Works. Downloaded at the commit the VR change is made for. The only port VR has run on |
+| [LARP](https://github.com/larpcity/larp) | NVIDIA and AMD | Ported and it builds, but **it has never been started in VR**. No F1 menu or mod menu in the headset there. Expect the first run to need fixes |
 | [victory-linux-nvidia](https://github.com/dfmbrollins/victory-linux-nvidia) | NVIDIA | Not yet. It has no look hook and its pad and present code differ; it needs someone with an NVIDIA card |
 | A port in a folder on your PC | any | Crusty tries each VR change it has on your checkout and changes nothing when none fits |
 

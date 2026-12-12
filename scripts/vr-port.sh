@@ -26,13 +26,13 @@ case "$mode" in
       echo "downloading $url ($commit)"
       git -C "$to" fetch -q --depth 1 "$url" "$commit"
     fi
-    [ -f "$to/run.sh" ] || git -C "$to" -c advice.detachedHead=false checkout -q "$commit"
+    git -C "$to" rev-parse -q --verify HEAD >/dev/null || git -C "$to" -c advice.detachedHead=false checkout -q "$commit"
     echo "port: $to"
     ;;
   check | apply)
     port=$(cd "${2:?the folder of the port}" && pwd)
     git -C "$port" rev-parse --git-dir >/dev/null 2>&1 || { echo "$port is not a git checkout"; exit 2; }
-    [ -f "$port/run.sh" ] || { echo "$port has no run.sh: not a port of the game"; exit 2; }
+    [ -f "$port/run.sh" ] || [ -f "$port/linux/run.sh" ] || { echo "$port has no run.sh: not a port of the game"; exit 2; }
     mark=$(git -C "$port" rev-parse --absolute-git-dir)/crusty-vr
     if [ "$(dirname "$port")" = "$here/ports" ]; then
       # One of ours: exactly the commit the change is made for.
@@ -49,7 +49,7 @@ case "$mode" in
       echo "VR: put into $port"
       exit 0
     fi
-    if grep -q 'VICTORY_VR' "$port/run.sh"; then echo "VR: already in this port"; exit 0; fi
+    if grep -qs '_VR=' "$port/run.sh" "$port/linux/run.sh"; then echo "VR: already in this port"; exit 0; fi
     # Tried in a scratch copy of the port's files: git says a merge "applies"
     # even when it leaves conflicts, so those are counted there.
     trial=$(mktemp -d)

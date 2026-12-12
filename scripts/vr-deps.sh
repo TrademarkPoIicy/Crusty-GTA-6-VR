@@ -2,8 +2,8 @@
 # What VR needs on top of the port's own setup: the Khronos OpenXR loader built
 # for Windows (the game runs under Proton and loads it from deps/openxr).
 #
-#   scripts/vr-deps.sh check   [port folder]   say what is there; exit 1 if something is missing
-#   scripts/vr-deps.sh install [port folder]   build what is missing
+#   scripts/vr-deps.sh check   [port folder] [loader folder]   say what is there; exit 1 if something is missing
+#   scripts/vr-deps.sh install [port folder] [loader folder]   build what is missing
 #
 # The port folder defaults to this checkout.
 set -euo pipefail
@@ -11,7 +11,8 @@ here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 mode=${1:-check}
 port=$(cd "${2:-$here}" && pwd)
 out=$port/deps/openxr
-loader=$out/openxr_loader.dll
+# A third argument: the folder the port looks for the loader in, when that is not deps/openxr.
+loader=${3:-$out}/openxr_loader.dll
 SDK=(https://github.com/KhronosGroup/OpenXR-SDK release-1.1.49 977f6675bc0057d5a54ed290cb5c71c699b1c0ab)
 
 missing_tools() {
@@ -69,6 +70,7 @@ CMAKE
     fi
     built=$(find "$out/build-win" -name 'libopenxr_loader.dll' -o -name 'openxr_loader.dll' | head -n 1)
     if [ -z "$built" ]; then echo "the build made no loader; see $log"; exit 1; fi
+    mkdir -p "$(dirname "$loader")"
     install -m 644 "$built" "$loader"
     echo "OpenXR loader: built ($loader)"
     ;;

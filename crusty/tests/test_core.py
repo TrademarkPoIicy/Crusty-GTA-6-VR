@@ -39,9 +39,9 @@ class CoreTests(unittest.TestCase):
     def test_ports_file(self):
         ports = core.load_ports()
         self.assertEqual(len({p.id for p in ports}), len(ports))
-        self.assertTrue(all(p.state in ("works", "folder", "not-yet") for p in ports))
+        self.assertTrue(all(p.state in ("works", "untested", "folder", "not-yet") for p in ports))
         for p in ports:
-            if p.state == "works":
+            if p.state in ("works", "untested"):
                 self.assertTrue(p.url and len(p.commit) == 40)
                 self.assertTrue((core.ROOT / "vr" / "patches" / f"{p.id}.patch").is_file())
         self.assertEqual(core.Config().port, "")

@@ -83,6 +83,69 @@
       "needs_fsr": "VICTORY_FSR"
     },
     {
+      "id": "larp",
+      "name": "LARP (builds, never run)",
+      "cards": "NVIDIA and AMD",
+      "state": "untested",
+      "url": "https://github.com/larpcity/larp",
+      "commit": "59e5224895b71705403ba5b9c3085892e5aa7a58",
+      "note": "The VR mode is ported to it and the port builds with it, but nobody has started it in VR. Expect the first run to need fixes. Needs umu-launcher, cargo-xwin, clang and dxc for its own build.",
+      "binary": "target/x86_64-pc-windows-msvc/release/larp.exe",
+      "game": "",
+      "vr_marker": "linux/run.sh",
+      "steps": [
+        {
+          "id": "build",
+          "title": "The port itself",
+          "detail": "Builds the port with the VR mode in it (needs cargo-xwin, clang-cl, lld-link and dxc)",
+          "argv": [
+            "linux/build.sh",
+            "--install-toolchain"
+          ],
+          "made": "{binary}",
+          "after_vr": true
+        },
+        {
+          "id": "setup",
+          "title": "Proton prefix and graphics libraries",
+          "detail": "The port's own setup: its prefix, the shader compiler, FSR on AMD",
+          "argv": [
+            "linux/setup.sh"
+          ]
+        },
+        {
+          "id": "openxr",
+          "title": "OpenXR loader",
+          "detail": "Builds the loader the game talks to the headset with",
+          "argv": [
+            "{crusty}/scripts/vr-deps.sh",
+            "install",
+            "{port}",
+            "{port}/bin"
+          ],
+          "made": "bin/openxr_loader.dll"
+        }
+      ],
+      "play_vr": {
+        "argv": [
+          "linux/run.sh",
+          "{game}"
+        ],
+        "env": {
+          "LARP_VR": "1",
+          "LARP_FRAME_GENERATION": "off"
+        }
+      },
+      "play_flat": {
+        "argv": [
+          "linux/run.sh",
+          "{game}"
+        ],
+        "env": {}
+      },
+      "needs_fsr": ""
+    },
+    {
       "id": "victory-linux-nvidia",
       "name": "victory-linux-nvidia (NVIDIA)",
       "cards": "NVIDIA",

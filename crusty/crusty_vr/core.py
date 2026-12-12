@@ -58,7 +58,7 @@ class Port:
     id: str
     name: str
     cards: str
-    state: str  # "works", "not-yet" (no VR change for it) or "folder" (a checkout the user has)
+    state: str  # "works", "untested" (VR builds in it, never run), "not-yet" (no VR change) or "folder"
     note: str
     url: str = ""
     commit: str = ""
@@ -96,9 +96,10 @@ def check_port(folder: Path | None, port: Port) -> tuple[bool, str]:
         if has_vr(folder, port):
             return True, f"{folder} (VR is in it)"
         return True, f"{folder} (VR is added to it when you install, if a VR change fits)"
-    if not (folder / "run.sh").is_file():
-        return True, f"Downloaded into {folder} when you install"
-    return True, str(folder)
+    never = " (builds with VR, never run: expect to fix things)" if port.state == "untested" else ""
+    if not (folder / ".git").is_dir():
+        return True, f"Downloaded into {folder} when you install{never}"
+    return True, f"{folder}{never}"
 
 
 def has_vr(folder: Path, port: Port) -> bool:
@@ -209,7 +210,7 @@ def step_done(config: Config, folder: Path, port: Port, step: Step) -> bool:
     """Whether a step needs no run: by what is on disk where the port's list
     says what it makes, else by the note kept when it last finished here."""
     if step.id == "download":
-        return (folder / "run.sh").is_file() or (folder / "linux").is_dir()
+        return (folder / "run.sh").is_file() or (folder / "linux" / "run.sh").is_file()
     if step.id == "vr":
         return vr_current(folder, port)
     spec = next((s for s in port.steps if s["id"] == step.id), {})

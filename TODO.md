@@ -60,7 +60,9 @@ it on.
 
 ## Other ports
 
-- [ ] Only one port has a VR change (`vr/patches/`); every other port needs one made
+- [ ] LARP: the VR change builds but has never been run. First things to check: whether the headset runtime is reachable inside umu's container, whether the VR pass compiles with the prefix's shader compiler, the camera and first-person hooks next to LARP's own first person and field of view
+- [ ] LARP on Windows: the same program should work there with `openxr_loader.dll` beside `larp.exe` and `LARP_VR=1`; never tried
+- [ ] Every other port still needs a VR change made (`vr/patches/`)
 - [ ] victory-linux-nvidia: no look hook, different pad and present code; needs porting and someone with an NVIDIA card to test
 - [ ] Newer commits of the supported port: its VR change is made for one pinned commit, and three files conflict at the port's newest
 - [ ] Separate the VR code from the port's own files so one change fits more ports
