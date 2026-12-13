@@ -7587,10 +7587,10 @@ index 0000000..8f150d3
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..4dd0a4b
+index 0000000..2fb8571
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1291 @@
+@@ -0,0 +1,1290 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7699,10 +7699,9 @@ index 0000000..4dd0a4b
 +        let rests = degrees < 0.25 && (place - held.last.1).length() < 0.0008;
 +        held.still = if rests { held.still + 1 } else { 0 };
 +        held.last = (lie, place);
-+        // Taken once (a shot's recoil comes to rest a little differently
-+        // each time, and the grip must not follow that); taken anew only
-+        // from an aim held still for about two seconds.
-+        if (held.aimed.is_none() && held.still >= 25) || held.still == 150 {
++        // Taken once for a weapon: a shot's recoil comes to rest a little
++        // differently each time, and the grip must not follow that.
++        if held.aimed.is_none() && held.still >= 25 {
 +            if held.aimed.is_none() {
 +                tracing::info!(
 +                    hand,
