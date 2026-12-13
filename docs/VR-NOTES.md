@@ -369,3 +369,17 @@ an instance of the game runs.
   open menu under frame generation could be made (the desktop refuses screenshots, the test's shortcut opened
   Menyoo in one run of four, the window's mirror saves nothing in play). Frame generation for the headset is now
   off unless `VICTORY_VR_FRAMEGEN=1`, so the mod menu's layer comes from the plain present as before it.
+
+## The mod menu opened from the controllers, shown in a test (2026-12-13)
+
+- Menyoo v4.1.0 (no source here; the repository beside it is 3.0.1) opens on the right shoulder with D-pad
+  *down* (`pad_open_combo_mask = 0x0880`, "hold the first, press the second"), not D-pad left as 3.x did. Given
+  through XInput (0x0202, both at once or the shoulder first) it still did not open in test runs. Its keyboard key
+  does: A and X held for three seconds now press F7 (`keybd_event`, 150 ms).
+- It hears a controller and its key only while the title's window is the one in front (`GetForegroundWindow`).
+  In VR the window is asked to be in front once a second while it is not (`host::bring_to_front`).
+- Shown larger: the window's left 0.32 and top 0.8, 1.9 times a menu's size.
+- Proof: `VR_TEST_MENYOO=1 tools/vr-test.sh menu-4k 34 VICTORY_VR_TEST_MODMENU=1 VICTORY_VR_SHARP=1
+  VICTORY_VR_TEST_EVERY=60` presses F7 twelve seconds into play; Menyoo's log says its open menu was drawn, and
+  the headset's test picture has its main menu in the middle of each eye. An earlier picture of an open menu was
+  the user opening it by hand in the test's window; a test run needs nobody at that window.
