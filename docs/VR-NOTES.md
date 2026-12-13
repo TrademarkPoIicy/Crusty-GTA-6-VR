@@ -328,3 +328,21 @@ an instance of the game runs.
   has no overlay in it.
 - `VR_TEST_MENYOO=1 tools/vr-test.sh ... VICTORY_VR_TEST_MODMENU=1` loads Menyoo in a test run and presses the
   chord at the twelfth second (Menyoo's log then says its open menu was drawn).
+
+## The wrist's list of menus; the mod menu's shortcut (2026-12-13)
+
+- Both sticks pressed in are the streaming runtime's own shortcut (WiVRn shows its window and the game is left):
+  the mod menu's shortcut is the left controller's menu button held for half a second; a short press is the
+  title's menu button, sent when it is let go. The right stick pressed in and held makes the left stick the D-pad.
+- `vr::wrist()`: the left grip pose's -X (taken as the back of the hand) to the head (dot over 0.6 to show, 0.35
+  to stay), the hand 14 to 65 cm ahead and in view, for a third of a second. The list (`menu::Menu::launcher`,
+  rows `menu::LAUNCHER`) is the settings menu's own texture, painted as a title band and four bands
+  (`paint_launcher`, 150x150 units), drawn 11 cm above the wrist, 16 cm high at the hand's distance, with each
+  eye's shift for that distance. The right controller's aim ray is cut with the plane of the list; the band under
+  it is the row; the right trigger takes it: 0 the mod menu's shortcut and 2 the title's menu button
+  (`vr::wrist_ask`, read by the pad), 1 the VR settings menu, 3 nothing. Taken, the list stays away until the
+  wrist is lowered. While it shows, the pad is not passed on (as with any settings menu).
+- `VICTORY_VR_TEST_WRIST=1`: stand-in poses; in a test run the list showed, the row aimed at was the row found,
+  and the trigger opened the VR settings. Not tried in a headset: whether -X is the back of the hand on the real
+  controller is not known (a session's log says how the hand is held when it is ahead of the face and not taken:
+  "the left hand is ahead of the face, not as a watch is read").

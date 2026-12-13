@@ -147,26 +147,55 @@ index 0000000..63b516c
 +# (the game's F3 panel works them out from the rate MAKO applies).
 +overlay = false
 diff --git a/crates/victory-core/src/menu.rs b/crates/victory-core/src/menu.rs
-index 04da23f..1011ee5 100644
+index 04da23f..15407e5 100644
 --- a/crates/victory-core/src/menu.rs
 +++ b/crates/victory-core/src/menu.rs
-@@ -228,6 +228,8 @@ pub struct Menu {
+@@ -228,8 +228,15 @@ pub struct Menu {
      /// lengths.
      bench_without_rt: bool,
      bench_length: usize,
 +    /// The VR menu: only the VR settings, and no rows below them.
 +    pub vr_only: bool,
++    /// The wrist's list of menus (its rows are [`LAUNCHER`], not settings).
++    pub launcher: bool,
  }
  
++/// What the wrist's list offers, in its order.
++pub const LAUNCHER: [&str; 4] = ["Mod menu", "VR settings", "Game menu", "Close"];
++
  impl Menu {
-@@ -245,9 +247,26 @@ impl Menu {
+     /// The values `conf` (the text of `run.conf`) sets; a setting it does not
+     /// set has none, and its default or preset applies.
+@@ -245,9 +252,48 @@ impl Menu {
              selected: 0,
              bench_without_rt: false,
              bench_length: 0,
 +            vr_only: false,
++            launcher: false,
          }
      }
  
++    /// The list of menus shown at the wrist in VR: one row for each of
++    /// [`LAUNCHER`].
++    pub fn launcher() -> Menu {
++        let settings = LAUNCHER
++            .iter()
++            .enumerate()
++            .map(|(i, label)| Setting {
++                label: (*label).to_owned(),
++                group: String::new(),
++                name: format!("WRIST_{i}"),
++                help: String::new(),
++                choices: Vec::new(),
++                default: String::new(),
++            })
++            .collect();
++        let mut menu = Menu::new(settings, "");
++        menu.vr_only = true;
++        menu.launcher = true;
++        menu
++    }
++
 +    /// As [`Menu::load`], with only the VR settings (the `VICTORY_VR...`
 +    /// rows of `run.conf.default`, in its order): a short menu of what is
 +    /// adjusted with the headset on.
@@ -186,7 +215,7 @@ index 04da23f..1011ee5 100644
      /// `defs`: `run.conf.default`; `conf`: `run.conf`; `state`: the folder of
      /// the attention list.
      pub fn load(defs: &Path, conf: &Path, state: &Path) -> Menu {
-@@ -435,7 +454,7 @@ impl Menu {
+@@ -435,7 +481,7 @@ impl Menu {
  
      /// The rows: each setting, then the actions.
      pub fn rows(&self) -> usize {
@@ -195,7 +224,7 @@ index 04da23f..1011ee5 100644
      }
  
      /// The action the selected row is, if it is not a setting.
-@@ -444,6 +463,9 @@ impl Menu {
+@@ -444,6 +490,9 @@ impl Menu {
      }
  
      pub fn action_at(&self, row: usize) -> Option<Action> {
@@ -205,7 +234,7 @@ index 04da23f..1011ee5 100644
          ACTIONS.get(row.checked_sub(self.settings.len())?).copied()
      }
  
-@@ -995,12 +1017,24 @@ mod tests {
+@@ -995,12 +1044,24 @@ mod tests {
          let settings = parse_defs(include_str!("../../../run.conf.default"));
          let mut groups: Vec<&str> = settings.iter().map(|s| s.group.as_str()).collect();
          groups.dedup();
@@ -517,7 +546,7 @@ index 8b06c25..a69789a 100644
              let presented =
                  self.after_present(p, frame, started, status, generated, kind, &mut showing);
 diff --git a/crates/victory-gpu/src/host/panel.rs b/crates/victory-gpu/src/host/panel.rs
-index 24bd125..49696f9 100644
+index 24bd125..6679eb7 100644
 --- a/crates/victory-gpu/src/host/panel.rs
 +++ b/crates/victory-gpu/src/host/panel.rs
 @@ -39,7 +39,7 @@ use windows_sys::Win32::Foundation::FILETIME;
@@ -555,7 +584,88 @@ index 24bd125..49696f9 100644
  /// Set when what the menu shows changed.
  static MENU_CHANGED: AtomicBool = AtomicBool::new(false);
  
-@@ -370,8 +382,41 @@ fn leave_with(m: &menu::Menu, restart: Option<&str>) {
+@@ -339,6 +351,80 @@ fn menu_open() -> bool {
+     MENU.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+ }
+ 
++/// Whether the wrist's list of menus is what is open.
++pub(super) fn launcher_open() -> bool {
++    MENU.lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .as_ref()
++        .is_some_and(|m| m.launcher)
++}
++
++/// The wrist's list in units: a title band and a band for each row.
++const LAUNCHER_SIZE: (u32, u32) = (150, 150);
++
++/// The wrist's list of menus (`crate::vr::wrist`): shown while the wrist is
++/// held to the face, its row is the one the right controller points at, and
++/// the right trigger takes it. `pulled`: whether the trigger was held at
++/// the last call.
++fn wrist_menu(pulled: &mut bool) {
++    let wrist = crate::vr::wrist();
++    let pull = wrist.is_some_and(|w| w.pull);
++    let takes = pull && !std::mem::replace(pulled, pull);
++    let mut guard = MENU.lock().unwrap_or_else(|e| e.into_inner());
++    let showing = guard.as_ref().is_some_and(|m| m.launcher);
++    match (wrist, showing) {
++        (Some(_), false) if guard.is_none() => {
++            *guard = Some(menu::Menu::launcher());
++            menu::set_open(true);
++            MENU_CHANGED.store(true, Ordering::Relaxed);
++        }
++        (None, true) => {
++            *guard = None;
++            menu::set_open(false);
++        }
++        (Some(_), true) => {
++            let Some(m) = guard.as_mut() else { return };
++            if let Some(row) = crate::vr::wrist_row(menu::LAUNCHER.len() + 1, 16.0 / 9.0)
++                && m.selected != row
++            {
++                m.selected = row;
++                MENU_CHANGED.store(true, Ordering::Relaxed);
++            }
++            if !takes {
++                return;
++            }
++            let row = m.selected;
++            tracing::info!(
++                row,
++                what = menu::LAUNCHER.get(row).copied().unwrap_or(""),
++                "vr: a row of the wrist's list of menus is taken"
++            );
++            crate::vr::wrist_dismiss();
++            *guard = match row {
++                1 => {
++                    let (defs, conf, state) = (
++                        std::path::PathBuf::from(
++                            std::env::var_os("VICTORY_MENU_DEFS").unwrap_or_default(),
++                        ),
++                        menu_file().unwrap_or_default(),
++                        menu::state_dir().unwrap_or_default(),
++                    );
++                    Some(menu::Menu::load_vr(&defs, &conf, &state))
++                }
++                _ => None,
++            };
++            match row {
++                0 => crate::vr::wrist_ask(1),
++                2 => crate::vr::wrist_ask(2),
++                _ => {}
++            }
++            menu::set_open(guard.is_some());
++            MENU_CHANGED.store(true, Ordering::Relaxed);
++        }
++        _ => {}
++    }
++}
++
+ fn menu_file() -> Option<std::path::PathBuf> {
+     std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
+ }
+@@ -370,28 +456,77 @@ fn leave_with(m: &menu::Menu, restart: Option<&str>) {
      std::process::exit(0);
  }
  
@@ -598,7 +708,9 @@ index 24bd125..49696f9 100644
  #[derive(Default)]
  struct MenuKeys {
      held: u16,
-@@ -379,19 +424,30 @@ struct MenuKeys {
++    /// The right trigger was held when the wrist's list was last looked at.
++    pulled: bool,
+ }
  
  impl MenuKeys {
      fn poll(&mut self) {
@@ -611,6 +723,9 @@ index 24bd125..49696f9 100644
              return;
          }
 -        const KEYS: [u16; 9] = [
++        if vr {
++            wrist_menu(&mut self.pulled);
++        }
 +        // F4 (and in VR the right grip with the menu button): the VR menu.
 +        const KEYS: [u16; 10] = [
              VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE, VK_RETURN, VK_F10,
@@ -634,19 +749,19 @@ index 24bd125..49696f9 100644
          let pressed = held & !self.held;
          self.held = held;
          if pressed == 0 {
-@@ -399,22 +455,23 @@ impl MenuKeys {
+@@ -399,22 +534,23 @@ impl MenuKeys {
          }
          let mut guard = MENU.lock().unwrap_or_else(|e| e.into_inner());
          let open = guard.is_some();
 -        let toggled = pressed & 1 != 0 || (open && pressed & 2 != 0);
+-        if toggled {
+-            menu::set_open(!open);
+-        }
 +        // The VR menu's key opens it (over the whole menu too) and closes it.
 +        let for_vr = pressed & (1 << 9) != 0;
 +        let vr_open = guard.as_ref().is_some_and(|m| m.vr_only);
 +        let toggled = for_vr || pressed & 1 != 0 || (open && pressed & 2 != 0);
          if toggled {
--            menu::set_open(!open);
--        }
--        if toggled {
 -            *guard = if open {
 -                None
 -            } else {
@@ -672,7 +787,7 @@ index 24bd125..49696f9 100644
          } else if let Some(m) = guard.as_mut() {
              let mut edited = true;
              match pressed >> 2 {
-@@ -443,6 +500,14 @@ impl MenuKeys {
+@@ -443,6 +579,14 @@ impl MenuKeys {
                  {
                      set_mode(mode_named(m.effective(m.selected).0));
                  }
@@ -687,7 +802,7 @@ index 24bd125..49696f9 100644
                  if let Some(path) = menu_file() {
                      if let Err(e) = m.save(&path) {
                          tracing::warn!(error = %e, "menu: settings not saved");
-@@ -577,8 +642,7 @@ fn pct_col(pct: f64, warn: f64, crit: f64) -> COLORREF {
+@@ -577,8 +721,7 @@ fn pct_col(pct: f64, warn: f64, crit: f64) -> COLORREF {
  }
  
  fn bar_col(ft_ms: f32, median_ms: f32) -> COLORREF {
@@ -697,7 +812,7 @@ index 24bd125..49696f9 100644
      {
          COL_RED
      } else if ft_ms > 50.0 || (median_ms > 5.0 && ft_ms > median_ms * 1.5 && ft_ms > 22.0) {
-@@ -594,12 +658,36 @@ fn bar_col(ft_ms: f32, median_ms: f32) -> COLORREF {
+@@ -594,12 +737,36 @@ fn bar_col(ft_ms: f32, median_ms: f32) -> COLORREF {
  
  fn fg_col(tag: &str) -> COLORREF {
      match tag {
@@ -736,7 +851,7 @@ index 24bd125..49696f9 100644
  /// Rolling frame-time tail summary in milliseconds: `[1% low, 0.1% low, longest]`,
  /// computed as the mean duration of the slowest 1% and 0.1% of samples (at least
  /// one sample each).
-@@ -921,9 +1009,20 @@ impl Counters {
+@@ -921,9 +1088,20 @@ impl Counters {
  }
  
  struct Snapshot {
@@ -757,7 +872,7 @@ index 24bd125..49696f9 100644
      low_01pct_fps: f64,
      worst_ms: f64,
      hitches_10s: usize,
-@@ -1228,7 +1327,14 @@ impl GdiSurface {
+@@ -1228,7 +1406,14 @@ impl GdiSurface {
          right_col: COLORREF,
      ) {
          let right_x = x + w;
@@ -773,7 +888,7 @@ index 24bd125..49696f9 100644
          let left_lim = (right_x - rw - 6).max(x + 20);
          let tw = self.text(self.font_bold, x, y, left_lim - x, title, COL_WHITE);
          if let Some((t, col)) = tag {
-@@ -1436,13 +1542,23 @@ impl GdiSurface {
+@@ -1436,13 +1621,23 @@ impl GdiSurface {
              COL_BG,
          );
  
@@ -799,7 +914,7 @@ index 24bd125..49696f9 100644
              self.text(self.font_reg, 17 + u_fps + 3, 9, 20, "FPS", COL_DIM);
              self.fill_rect(80, 8, 81, 18, COL_RULE);
              let u_ms = self.text(
-@@ -1466,7 +1582,14 @@ impl GdiSurface {
+@@ -1466,7 +1661,14 @@ impl GdiSurface {
              );
              self.fill_rect(195, 8, 196, 18, COL_RULE);
              if fg_tag != "FG:OFF" {
@@ -815,7 +930,7 @@ index 24bd125..49696f9 100644
              } else {
                  self.text(self.font_reg, 202, 9, 26, "0.1%", COL_DIM);
                  self.text(
-@@ -1515,7 +1638,7 @@ impl GdiSurface {
+@@ -1515,7 +1717,7 @@ impl GdiSurface {
              x0 + 8,
              5,
              82,
@@ -824,7 +939,7 @@ index 24bd125..49696f9 100644
              COL_WHITE,
          );
          self.text(self.font_reg, x0 + 8 + u_fps + 2, 12, 24, "FPS", COL_DIM);
-@@ -1663,12 +1786,23 @@ impl GdiSurface {
+@@ -1663,12 +1865,23 @@ impl GdiSurface {
              );
  
              let mut sx = x0;
@@ -854,7 +969,7 @@ index 24bd125..49696f9 100644
                  let u1 = self.text(self.font_reg, sx, 88, (right_lim - sx).max(0), lbl, COL_DIM);
                  sx += u1 + 3;
                  let u2 = self.text(self.font_bold, sx, 88, (right_lim - sx).max(0), &val, col);
-@@ -1683,7 +1817,12 @@ impl GdiSurface {
+@@ -1683,7 +1896,12 @@ impl GdiSurface {
                  cw,
                  "GPU",
                  None,
@@ -868,7 +983,7 @@ index 24bd125..49696f9 100644
                  COL_TEAL,
              );
              self.meter(x0, 116, cw, 7, frame_us.round() as u64, &gpu_segments, None);
-@@ -1828,12 +1967,23 @@ impl GdiSurface {
+@@ -1828,12 +2046,23 @@ impl GdiSurface {
          );
  
          let mut sx = x0;
@@ -898,7 +1013,7 @@ index 24bd125..49696f9 100644
              let u1 = self.text(self.font_reg, sx, 90, (right_lim - sx).max(0), lbl, COL_DIM);
              sx += u1 + 3;
              let u2 = self.text(self.font_bold, sx, 90, (right_lim - sx).max(0), &val, col);
-@@ -1848,7 +1998,12 @@ impl GdiSurface {
+@@ -1848,7 +2077,12 @@ impl GdiSurface {
              cw,
              "GPU",
              None,
@@ -912,7 +1027,7 @@ index 24bd125..49696f9 100644
              COL_TEAL,
          );
          self.meter(x0, 119, cw, 7, frame_us.round() as u64, &gpu_segments, None);
-@@ -2102,23 +2257,37 @@ impl GdiSurface {
+@@ -2102,23 +2336,37 @@ impl GdiSurface {
              COL_DIM,
          );
  
@@ -958,7 +1073,7 @@ index 24bd125..49696f9 100644
              right_lim,
              &[
                  ("F1", "cfg"),
-@@ -2128,6 +2297,73 @@ impl GdiSurface {
+@@ -2128,6 +2376,73 @@ impl GdiSurface {
          );
      }
  
@@ -1032,7 +1147,65 @@ index 24bd125..49696f9 100644
      /// What a first run is doing and what happens next.
      fn paint_notice(&self, known: usize, idle: u64) {
          let wide = NOTICE_SIZE.0 as i32;
-@@ -2182,7 +2418,8 @@ impl GdiSurface {
+@@ -2167,10 +2482,57 @@ impl GdiSurface {
+         }
+     }
+ 
++    /// The wrist's list of menus: a title band and a large band for each
++    /// row, the one pointed at filled.
++    fn paint_launcher(&self, m: &menu::Menu) {
++        let (wide, tall) = (LAUNCHER_SIZE.0 as i32, LAUNCHER_SIZE.1 as i32);
++        self.fill_px(
++            RECT {
++                left: 0,
++                top: 0,
++                right: self.w as i32,
++                bottom: self.h as i32,
++            },
++            COL_BG,
++        );
++        let band = tall / (menu::LAUNCHER.len() as i32 + 1);
++        self.fill_rect(8, 9, 11, band - 9, COL_ORANGE);
++        self.text(
++            self.font_head,
++            16,
++            band / 2 - 7,
++            wide - 20,
++            "Menus",
++            COL_WHITE,
++        );
++        for (i, label) in menu::LAUNCHER.iter().enumerate() {
++            let top = band * (i as i32 + 1);
++            let chosen = i == m.selected;
++            self.fill_rect(
++                4,
++                top + 2,
++                wide - 4,
++                top + band - 2,
++                if chosen { COL_ORANGE } else { COL_TRACK },
++            );
++            self.text(
++                self.font_head,
++                14,
++                top + band / 2 - 7,
++                wide - 24,
++                label,
++                if chosen { COL_BG } else { COL_TEXT },
++            );
++        }
++    }
++
+     /// The settings menu: a row for each setting (scrolling past
+     /// `MENU_ROWS`), the selected one marked and described below, and how
+     /// to use it in the footer.
+     fn paint_menu(&self, m: &menu::Menu, saved: bool) {
++        if m.launcher {
++            return self.paint_launcher(m);
++        }
+         let wide = MENU_WIDE as i32;
+         self.fill_px(
+             RECT {
+@@ -2182,7 +2544,8 @@ impl GdiSurface {
              COL_BG,
          );
          self.fill_rect(10, 7, 13, 19, COL_ORANGE);
@@ -1042,7 +1215,7 @@ index 24bd125..49696f9 100644
          let lines = m.lines();
          let at = lines
              .iter()
-@@ -2266,7 +2503,13 @@ impl GdiSurface {
+@@ -2266,7 +2629,13 @@ impl GdiSurface {
              let note = format!("Changes the setting: {}", s.name);
              self.text(self.font_reg, 10, y + 52, wide - 20, &note, COL_TEAL);
          }
@@ -1057,7 +1230,7 @@ index 24bd125..49696f9 100644
              "Up/Down select  Left/Right change  Del reset  Enter apply  F10 save and restart  F1 close"
          } else {
              "VICTORY_MENU_FILE is not set: changes are not saved"
-@@ -2277,7 +2520,11 @@ impl GdiSurface {
+@@ -2277,7 +2646,11 @@ impl GdiSurface {
              10,
              y + 82,
              wide - 20,
@@ -1070,7 +1243,23 @@ index 24bd125..49696f9 100644
              COL_ORANGE,
          );
      }
-@@ -2351,7 +2598,7 @@ impl GpuHud {
+@@ -2319,6 +2692,8 @@ fn compile_shader(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob
+ }
+ 
+ struct GpuHud {
++    /// Made for the wrist's list of menus (its own size), not a settings menu.
++    launcher: bool,
+     format: DXGI_FORMAT,
+     mode: u8,
+     advance: i32,
+@@ -2345,13 +2720,14 @@ impl GpuHud {
+             MODE_NOTICE => NOTICE_SIZE,
+             MODE_COMPACT => COMPACT_SIZE,
+             MODE_FPS => FPS_SIZE,
++            MODE_MENU if launcher_open() => LAUNCHER_SIZE,
+             MODE_MENU => menu_size(
+                 MENU.lock()
+                     .unwrap_or_else(|e| e.into_inner())
                      .as_ref()
                      .map_or(1, |m| m.lines().len()),
              ),
@@ -1079,7 +1268,15 @@ index 24bd125..49696f9 100644
          };
          let gdi = GdiSurface::new(wide, tall, advance)?;
          let (w, h) = (gdi.w, gdi.h);
-@@ -2610,6 +2857,8 @@ pub(super) struct Panel {
+@@ -2452,6 +2828,7 @@ impl GpuHud {
+             );
+ 
+             Some(Self {
++                launcher: mode == MODE_MENU && launcher_open(),
+                 format,
+                 mode,
+                 advance,
+@@ -2610,6 +2987,8 @@ pub(super) struct Panel {
      notice: Option<(GpuHud, u64)>,
      keys: Hotkeys,
      menu_keys: MenuKeys,
@@ -1088,7 +1285,7 @@ index 24bd125..49696f9 100644
  }
  
  /// The corner a `VICTORY_PANEL_LOCATION` value names: `top-left`, `top-right`,
-@@ -2673,6 +2922,7 @@ impl Panel {
+@@ -2673,6 +3052,7 @@ impl Panel {
              notice: None,
              keys: Hotkeys::default(),
              menu_keys: MenuKeys::default(),
@@ -1096,7 +1293,7 @@ index 24bd125..49696f9 100644
          }
      }
  
-@@ -2735,6 +2985,17 @@ impl Panel {
+@@ -2735,6 +3115,17 @@ impl Panel {
          let ms = secs * 1e3 / frames;
          let fps = 1e3 / ms.max(0.001);
  
@@ -1114,7 +1311,7 @@ index 24bd125..49696f9 100644
          let counters = Counters::now();
          let c = counters.since(self.before, frames);
          self.before = counters;
-@@ -2743,11 +3004,9 @@ impl Panel {
+@@ -2743,11 +3134,9 @@ impl Panel {
  
          let (low_1pct_fps, low_01pct_fps, window_max_ms) =
              match frame_lows(self.frame_times_ms.iter().copied()) {
@@ -1129,7 +1326,7 @@ index 24bd125..49696f9 100644
                  None => (fps, fps, ms),
              };
  
-@@ -2787,6 +3046,11 @@ impl Panel {
+@@ -2787,6 +3176,11 @@ impl Panel {
              fps,
              ms,
              low_1pct_fps,
@@ -1141,7 +1338,7 @@ index 24bd125..49696f9 100644
              low_01pct_fps,
              worst_ms: window_max_ms.max(self.worst).max(ms),
              hitches_10s: self.hitches.len(),
-@@ -2912,6 +3176,9 @@ impl Panel {
+@@ -2912,6 +3306,9 @@ impl Panel {
          self.retired
              .retain(|(_, presents)| *presents <= RETIRE_AFTER);
          let in_menu = menu_open();
@@ -1151,7 +1348,23 @@ index 24bd125..49696f9 100644
          let mode = if in_menu {
              MODE_MENU
          } else {
-@@ -2988,6 +3255,12 @@ impl Panel {
+@@ -2942,11 +3339,10 @@ impl Panel {
+         if self.failed == Some(key) {
+             return;
+         }
+-        if self
+-            .gpu
+-            .as_ref()
+-            .is_none_or(|g| (g.format, g.mode, g.advance) != key)
+-        {
++        if self.gpu.as_ref().is_none_or(|g| {
++            (g.format, g.mode, g.advance) != key
++                || (mode == MODE_MENU && g.launcher != launcher_open())
++        }) {
+             if let Some(old) = self.gpu.take() {
+                 self.retired.push((old, 0));
+             }
+@@ -2988,6 +3384,12 @@ impl Panel {
          };
  
          blit(gpu, host, list, back, (x, y), (draw_w, draw_h));
@@ -1164,7 +1377,7 @@ index 24bd125..49696f9 100644
          self.cost += began.elapsed();
      }
  }
-@@ -2996,6 +3269,29 @@ impl Panel {
+@@ -2996,6 +3398,29 @@ impl Panel {
  mod tests {
      use super::*;
  
@@ -1194,7 +1407,7 @@ index 24bd125..49696f9 100644
      fn sample(stress: bool) -> Snapshot {
          let g = |v: f64| (v * (1u64 << 30) as f64) as u64;
          let mut c = [0.0; COUNTERS];
-@@ -3017,6 +3313,11 @@ mod tests {
+@@ -3017,6 +3442,11 @@ mod tests {
              ms: if stress { 106.7 } else { 40.3 },
              low_1pct_fps: if stress { 4.1 } else { 14.3 },
              low_01pct_fps: if stress { 2.4 } else { 9.8 },
@@ -1206,7 +1419,7 @@ index 24bd125..49696f9 100644
              worst_ms: if stress { 1250.3 } else { 238.5 },
              hitches_10s: if stress { 120 } else { 15 },
              last_hitch: Some(if stress { (1250.0, 3) } else { (239.0, 2) }),
-@@ -3101,6 +3402,11 @@ mod tests {
+@@ -3101,6 +3531,11 @@ mod tests {
              ms: 16.3,
              low_1pct_fps: 49.8,
              low_01pct_fps: 38.2,
@@ -1218,7 +1431,7 @@ index 24bd125..49696f9 100644
              worst_ms: 31.5,
              hitches_10s: 0,
              last_hitch: None,
-@@ -3149,16 +3455,17 @@ mod tests {
+@@ -3149,16 +3584,17 @@ mod tests {
              let mut times: Vec<f32> = (0..n).map(|i| (i * 37 % 53 + 5) as f32).collect();
              let got = frame_lows(times.iter().copied()).unwrap();
              times.sort_by(|a, b| b.total_cmp(a));
@@ -1240,7 +1453,7 @@ index 24bd125..49696f9 100644
              }
          }
      }
-@@ -3249,6 +3556,11 @@ mod tests {
+@@ -3249,6 +3685,11 @@ mod tests {
                          ("shot", sample(false)),
                          ("stress", sample(true)),
                      ] {
@@ -1252,7 +1465,7 @@ index 24bd125..49696f9 100644
                          let surf = GdiSurface::new(wide, tall, advance).unwrap();
                          surf.paint(&snap, mode);
                          write_bmp(
-@@ -3258,7 +3570,8 @@ mod tests {
+@@ -3258,7 +3699,8 @@ mod tests {
                      }
                  }
              }
@@ -1264,10 +1477,10 @@ index 24bd125..49696f9 100644
          }
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..734288e
+index 0000000..698c3cf
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1701 @@
+@@ -0,0 +1,1727 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -1804,6 +2017,24 @@ index 0000000..734288e
 +        } else {
 +            0.0
 +        };
++        // The wrist's list of menus is drawn above the wrist, as large as
++        // it is at the hand's distance.
++        let at_wrist = menu
++            .filter(|_| super::panel::launcher_open())
++            .and_then(|(mw, mh)| {
++                let (at, high, apart) =
++                    crate::vr::wrist_place(width as f32 / height.max(1) as f32)?;
++                let h = height as f32 * high;
++                let w = h * mw as f32 / mh.max(1) as f32;
++                crate::vr::wrist_drawn([
++                    at[0] - w * 0.5 / width as f32,
++                    at[1] - h * 0.5 / height as f32,
++                    w / width as f32,
++                    h / height as f32,
++                ]);
++                Some((at, apart, w, h))
++            });
++        let (w, h) = at_wrist.map_or((w, h), |(.., w, h)| (w, h));
 +        // SAFETY: an open list with this slot's heap and the image bound by
 +        // `record`; the fifth and sixth views are this plane's.
 +        unsafe {
@@ -1840,8 +2071,16 @@ index 0000000..734288e
 +                width as f32 / height.max(1) as f32,
 +            );
 +            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
-+                let x = left as f32 + (width as f32 - w) * 0.5 + eye * apart * width as f32;
-+                let y = (height as f32 - h) * 0.5 + down * height as f32;
++                let (x, y) = match at_wrist {
++                    Some((at, apart, ..)) => (
++                        left as f32 + (at[0] + eye * apart) * width as f32 - w * 0.5,
++                        at[1] * height as f32 - h * 0.5,
++                    ),
++                    None => (
++                        left as f32 + (width as f32 - w) * 0.5 + eye * apart * width as f32,
++                        (height as f32 - h) * 0.5 + down * height as f32,
++                    ),
++                };
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
 +                    TopLeftX: x,
 +                    TopLeftY: y,
@@ -3466,10 +3705,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..2f7b42c
+index 0000000..a1eace5
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1939 @@
+@@ -0,0 +1,2158 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -3925,6 +4164,225 @@ index 0000000..2f7b42c
 +        setting("VICTORY_VR_MENU_SCALE", 0.5, 0.15..=1.0),
 +        0.0,
 +    ]
++}
++
++/// The wrist's list of menus, as in VR games: the left wrist turned to the
++/// face like a watch (the back of the hand to the head, the hand ahead of
++/// it and in view, held so for a third of a second) shows it above the
++/// wrist; the right controller points at a row and its trigger takes it.
++/// `VICTORY_VR_WRIST=0`: not shown.
++#[derive(Clone, Copy)]
++pub struct Wrist {
++    /// The panel's middle as the head sees it: right and up for each unit
++    /// ahead, and how far ahead in metres.
++    pub at: [f32; 2],
++    pub ahead: f32,
++    /// Where the right controller points in the panel's plane, likewise.
++    pub point: Option<[f32; 2]>,
++    /// The right trigger is pulled.
++    pub pull: bool,
++}
++
++/// Since when the wrist is held to the face, whether the list shows, and
++/// whether it was dismissed (a row taken) until the wrist is lowered.
++static WRIST: Mutex<(Option<Instant>, bool, bool)> = Mutex::new((None, false, false));
++/// Where the list was last drawn in the picture: left, top, width, height,
++/// each as a part of the picture's.
++static WRIST_DRAWN: Mutex<Option<[f32; 4]>> = Mutex::new(None);
++/// What the wrist's list asked of the pad: 1 the mod menu's shortcut, 2 the
++/// title's menu button.
++static WRIST_ASKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// `VICTORY_VR_TEST_WRIST=1` (a test run): the left wrist is held to the
++/// face from the tenth second on, and the right controller points at each
++/// row in turn for two seconds, pulling its trigger on the second one in
++/// the last half second.
++fn test_wrist() -> Option<([Pose; 2], bool)> {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_WRIST").is_some_and(|v| v == "1")
++    });
++    static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
++    if !*ON {
++        return None;
++    }
++    let t = BEGAN.elapsed().as_secs_f32();
++    if t < 10.0 {
++        return None;
++    }
++    let row = ((t - 10.0) / 2.0) as usize % 4;
++    let left = Pose {
++        pos: Vec3::new(-0.06, -0.14, -0.36),
++        rot: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::FRAC_PI_2),
++    };
++    // Aimed at the row's middle: the panel is `WRIST_HIGH` high around a
++    // point `WRIST_UP` above the wrist, a title band and four rows.
++    let target = left.pos
++        + Vec3::new(
++            0.0,
++            WRIST_UP + WRIST_HIGH * (0.5 - (row as f32 + 1.5) / 5.0),
++            0.0,
++        );
++    let from = Vec3::new(0.18, -0.30, -0.20);
++    let ahead = (target - from).normalized_or(Vec3::new(0.0, 0.0, -1.0));
++    let side = Vec3::new(0.0, 1.0, 0.0)
++        .cross(ahead * -1.0)
++        .normalized_or(Vec3::new(1.0, 0.0, 0.0));
++    let right = Pose {
++        pos: from,
++        rot: Quat::from_axes(side, (ahead * -1.0).cross(side), ahead * -1.0),
++    };
++    Some(([left, right], row == 1 && (t - 10.0) % 2.0 > 1.5))
++}
++
++/// How far above the wrist the list's middle is, and how high the list is,
++/// in metres.
++const WRIST_UP: f32 = 0.11;
++const WRIST_HIGH: f32 = 0.16;
++
++/// The wrist's list now, while it shows.
++pub fn wrist() -> Option<Wrist> {
++    if setting("VICTORY_VR_WRIST", 1.0, 0.0..=1.0) < 0.5 {
++        return None;
++    }
++    let (left, right, pull) = match test_wrist() {
++        Some(([left, right], pull)) => (Some(left), Some(right), pull),
++        None => {
++            let all = poses();
++            (
++                all[0],
++                all[3],
++                pad().is_some_and(|pad| pad.right_trigger > 0.6),
++            )
++        }
++    };
++    let mut state = locked(&WRIST);
++    let held = left.filter(|hand| {
++        // The back of the left hand (its grip's -X) to the head, the hand
++        // ahead of the face and within the view.
++        let back = hand.rot.rotate(Vec3::new(-1.0, 0.0, 0.0));
++        let to_head = (hand.pos * -1.0).normalized_or(Vec3::new(0.0, 0.0, 1.0));
++        let facing = back.dot(to_head);
++        let ahead = -hand.pos.z;
++        (0.14..=0.65).contains(&ahead)
++            && (hand.pos.x / ahead).abs() < 0.6
++            && (-0.9..=0.35).contains(&(hand.pos.y / ahead))
++            && facing > if state.1 { 0.35 } else { 0.6 }
++    });
++    // Every few seconds, how the left hand is held when it is ahead of the
++    // face but not taken as the watch pose (to set the pose by a session's log).
++    if held.is_none()
++        && let Some(hand) = left
++        && (0.14..=0.65).contains(&-hand.pos.z)
++    {
++        static SAID: Mutex<Option<Instant>> = Mutex::new(None);
++        let mut said = locked(&SAID);
++        if said.is_none_or(|at| at.elapsed().as_secs() >= 4) {
++            *said = Some(Instant::now());
++            let to_head = (hand.pos * -1.0).normalized_or(Vec3::new(0.0, 0.0, 1.0));
++            tracing::info!(
++                hand = ?[hand.pos.x, hand.pos.y, hand.pos.z],
++                back_to_head = hand.rot.rotate(Vec3::new(-1.0, 0.0, 0.0)).dot(to_head),
++                palm_to_head = hand.rot.rotate(Vec3::new(1.0, 0.0, 0.0)).dot(to_head),
++                thumb_side_to_head = hand.rot.rotate(Vec3::new(0.0, 1.0, 0.0)).dot(to_head),
++                "vr: the left hand is ahead of the face, not as a watch is read"
++            );
++        }
++    }
++    let Some(hand) = held else {
++        if state.1 {
++            tracing::info!("vr: the wrist's list of menus is put away");
++        }
++        *state = (None, false, false);
++        *locked(&WRIST_DRAWN) = None;
++        return None;
++    };
++    let since = *state.0.get_or_insert_with(Instant::now);
++    if state.2 || since.elapsed().as_millis() < 330 {
++        return None;
++    }
++    if !state.1 {
++        state.1 = true;
++        tracing::info!(
++            hand = ?[hand.pos.x, hand.pos.y, hand.pos.z],
++            "vr: the wrist's list of menus is shown"
++        );
++    }
++    let middle = hand.pos + Vec3::new(0.0, WRIST_UP, 0.0);
++    let ahead = (-middle.z).max(0.1);
++    let point = right.and_then(|aim| {
++        let ray = aim.rot.rotate(Vec3::new(0.0, 0.0, -1.0));
++        (ray.z < -0.15).then(|| {
++            let at = aim.pos + ray * ((middle.z - aim.pos.z) / ray.z);
++            [at.x / ahead, at.y / ahead]
++        })
++    });
++    Some(Wrist {
++        at: [middle.x / ahead, middle.y / ahead],
++        ahead,
++        point,
++        pull,
++    })
++}
++
++/// The row the wrist's list has taken: it is put away until the wrist is
++/// lowered and raised again.
++pub fn wrist_dismiss() {
++    let mut state = locked(&WRIST);
++    state.1 = false;
++    state.2 = true;
++    *locked(&WRIST_DRAWN) = None;
++}
++
++/// Where the wrist's list belongs in a picture `aspect` times as wide as
++/// high: its middle (across and down, 0 to 1), its height as a part of the
++/// picture's, and each eye's shift for its distance.
++pub(crate) fn wrist_place(aspect: f32) -> Option<([f32; 2], f32, f32)> {
++    let wrist = wrist()?;
++    let fov = match f32::from_bits(GAME_FOV.load(Ordering::Relaxed)).to_degrees() {
++        fov if (10.0..=170.0).contains(&fov) => fov,
++        _ => 96.0,
++    };
++    let half = (fov.to_radians() * 0.5).tan();
++    let at = mark_in_picture(wrist.at, fov, aspect)?;
++    let high =
++        WRIST_HIGH / wrist.ahead / (2.0 * half) * setting("VICTORY_VR_WRIST_SIZE", 1.0, 0.5..=2.5);
++    Some((at, high, apart_at(wrist.ahead, aspect)))
++}
++
++/// The host drew the wrist's list there (left, top, width, height, as parts
++/// of the picture).
++pub(crate) fn wrist_drawn(at: [f32; 4]) {
++    *locked(&WRIST_DRAWN) = Some(at);
++}
++
++/// The row of the wrist's list the right controller points at, of `bands`
++/// equal bands from its top (the first is its title), in a picture `aspect`
++/// times as wide as high.
++pub fn wrist_row(bands: usize, aspect: f32) -> Option<usize> {
++    let point = wrist()?.point?;
++    let [left, top, wide, high] = (*locked(&WRIST_DRAWN))?;
++    let fov = match f32::from_bits(GAME_FOV.load(Ordering::Relaxed)).to_degrees() {
++        fov if (10.0..=170.0).contains(&fov) => fov,
++        _ => 96.0,
++    };
++    let [across, down] = mark_in_picture(point, fov, aspect)?;
++    // A little past its sides still counts: the hand is not that steady.
++    if !(left - wide * 0.3..=left + wide * 1.3).contains(&across) {
++        return None;
++    }
++    let band = ((down - top) / high * bands as f32).floor();
++    (band >= 1.0 && (band as usize) < bands).then(|| band as usize - 1)
++}
++
++/// The wrist's list asks the pad for the mod menu's shortcut (1) or the
++/// title's menu button (2).
++pub fn wrist_ask(what: u32) {
++    WRIST_ASKS.store(what, Ordering::Relaxed);
++}
++
++/// What the wrist's list asked of the pad since the last call, if anything.
++pub fn wrist_asked() -> u32 {
++    WRIST_ASKS.swap(0, Ordering::Relaxed)
 +}
 +
 +/// The part of the window's width, from its left, that a mod menu is drawn
@@ -5925,7 +6383,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..72c79e6 100644
+index fb24983..91b191c 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -5996,7 +6454,7 @@ index fb24983..72c79e6 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,292 @@ mod host {
+@@ -2301,8 +2307,330 @@ mod host {
          }
      }
  
@@ -6111,23 +6569,61 @@ index fb24983..72c79e6 100644
 +        // stick and the buttons: held on a weapon that moved the eyes away
 +        // from the body by accident; the VR settings menu has those.)
 +        let armed = crate::vrguns::armed();
-+        // With or without a weapon: both sticks pressed in are the mod
-+        // menu's shortcut (the right shoulder with D-pad left), and the
-+        // right stick alone pressed in and held makes the left stick the
-+        // D-pad (to move through that menu: A selects, B goes back; with
-+        // no shoulder, or left in the menu would be its shortcut again).
-+        let chord = vr.right_stick_click && vr.left_stick_click;
-+        let stick_pad = vr.right_stick_click && !chord;
++        // With or without a weapon: the left controller's menu button held
++        // for half a second is the mod menu's shortcut (the right shoulder
++        // with D-pad left; both sticks pressed in are the streaming
++        // runtime's own shortcut), a short press is the title's menu
++        // button as before, sent when it is let go. The right stick pressed
++        // in and held makes the left stick the D-pad (to move through that
++        // menu: A selects, B goes back; with no shoulder, or left in the
++        // menu would be its shortcut again).
++        let menu_grip = vr.right_grip > 0.5;
++        // Since when the button is down and whether the shortcut was sent
++        // for this press; until when the shortcut and the title's button
++        // are held.
++        static MENU_HELD: std::sync::Mutex<(
++            Option<(std::time::Instant, bool)>,
++            Option<std::time::Instant>,
++            Option<std::time::Instant>,
++        )> = std::sync::Mutex::new((None, None, None));
++        let (chord, menu_tap) = {
++            let now = std::time::Instant::now();
++            let mut menu = MENU_HELD.lock().unwrap_or_else(|e| e.into_inner());
++            // The wrist's list of menus asks for the same two.
++            match victory_gpu::vr::wrist_asked() {
++                1 => menu.1 = Some(now + std::time::Duration::from_millis(300)),
++                2 => menu.2 = Some(now + std::time::Duration::from_millis(150)),
++                _ => {}
++            }
++            match (vr.menu && !menu_grip, menu.0) {
++                (true, None) => menu.0 = Some((now, false)),
++                (true, Some((since, false))) if since.elapsed().as_millis() >= 500 => {
++                    menu.0 = Some((since, true));
++                    menu.1 = Some(now + std::time::Duration::from_millis(300));
++                }
++                (false, Some((_, sent))) => {
++                    if !sent && !menu_grip {
++                        menu.2 = Some(now + std::time::Duration::from_millis(150));
++                    }
++                    menu.0 = None;
++                }
++                _ => {}
++            }
++            (
++                menu.1.is_some_and(|until| now < until),
++                menu.2.is_some_and(|until| now < until),
++            )
++        };
++        let stick_pad = vr.right_stick_click;
 +        let grip_pad = vr.right_grip > 0.5 && !armed;
 +        let dpad = grip_pad || stick_pad;
-+        let menu_grip = vr.right_grip > 0.5;
 +        let buttons = [
 +            (vr.a && !dpad, A),
 +            (vr.b && !dpad, B),
 +            (vr.x && !dpad, X),
 +            (vr.y && !dpad, Y),
 +            // With the right grip it opens the settings menu instead.
-+            (vr.menu && !menu_grip, MENU),
++            (menu_tap, MENU),
 +            // By the right hand's weapon the left grip takes hold of it
 +            // (two hands on one gun) and is not the weapon wheel's button.
 +            (
@@ -6140,7 +6636,7 @@ index fb24983..72c79e6 100644
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
 +            (
-+                (vr.left_stick_click && !vr.right_stick_click) || crate::vrcam::crouch_pressed(),
++                vr.left_stick_click || crate::vrcam::crouch_pressed(),
 +                LEFT_STICK,
 +            ),
 +            // The controllers have no D-pad: while the right grip is held
@@ -6289,7 +6785,7 @@ index fb24983..72c79e6 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2601,24 @@ mod host {
+@@ -2311,13 +2639,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6317,7 +6813,7 @@ index fb24983..72c79e6 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2893,10 @@ mod host {
+@@ -2592,7 +2931,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -11887,7 +12383,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..12941ed 100644
+index cd346d4..88f0d06 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -11997,7 +12493,7 @@ index cd346d4..12941ed 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,224 @@ VICTORY_LOG=info
+@@ -518,6 +611,236 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12201,11 +12697,23 @@ index cd346d4..12941ed 100644
 +VICTORY_VR_TURN_SPEED=120
 +
 +# Load the Menyoo mod menu in VR too (needs VICTORY_MENYOO set, as without VR).
-+# In the headset: press both sticks in together to open or close it; hold the
-+# right stick pressed in and use the left stick to move through it, A to
-+# select, B to go back. Applies at the next start.
++# In the headset: hold the left controller's menu button for half a second to
++# open or close it (a short press is the game's own menu); hold the right
++# stick pressed in and use the left stick to move through it, A to select, B
++# to go back. Applies at the next start.
 +# label: VR mod menu (Menyoo)
 +VICTORY_VR_MENYOO=1
++
++# The wrist menu: turn your left wrist to your face like a watch and a list of
++# menus shows above it (mod menu, VR settings, game menu). Point at a row with
++# the right controller and pull its trigger. Applies at once.
++# label: VR wrist menu
++VICTORY_VR_WRIST=1
++
++# How large the wrist menu is. Applies at once.
++# choices: 0.75|1|1.25|1.5|2
++# label: VR wrist menu size
++VICTORY_VR_WRIST_SIZE=1
 +
 +# The part of the window's width, from its left edge, the mod menu is drawn
 +# in: that part alone is shown in the headset, in the middle of the view.
