@@ -337,3 +337,20 @@ an instance of the game runs.
   stick the D-pad, to move through the menu.
 - A list of menus at the left wrist (watch pose, pointed at with the right controller) was built and taken out
   again the same day: in the headset the pose was mostly not recognised, and it was not wanted.
+
+## The sharpest picture and frame generation in the headset (2026-12-13)
+
+- The headset's image is made at the size of the frame presented, the game's output: 2560x1440 so far, of which
+  the headset shows the middle. `VICTORY_VR_SHARP` (on unless 0) sets the output to 3840x2160 for a VR run alone
+  (FSR quality then renders 2560x1440). If the runtime gives no image of that size for two eyes side by side
+  (7680x2160), one of 2560x1440 an eye is asked for and the eyes' pass draws into it.
+- Frame generation was off in VR. MAKO's works on the window's swap chain and cannot reach the headset. AMD's on
+  VIctory's own queue (direct) presents a generated picture, then the real one half a frame later; the headset
+  only ever got the real frame (`vr_show` in `present_planes`). Now `present_direct` gives the headset the
+  generated picture when it is presented and `flush_deferred` the real one (the generator's own copy, without
+  the interface) when the window's is; a present with nothing generated gives the real frame as before.
+  `VICTORY_VR_FRAMEGEN` (on unless 0, where `deps/fsr4` has the generator and FSR is on).
+- Test runs (no headset): 41 headset pictures a second before with 44 game frames; with it 56 to 58 with 25 to
+  30 game frames, at 2560x1440 and at 3840x2160. The pictures look right. Not seen in a headset; the depth map
+  the eyes' pass uses for a generated picture is the real frame's.
+- `tools/vr-test.sh` runs with both off unless asked (`VICTORY_VR_SHARP=1 VICTORY_VR_FRAMEGEN=1`).

@@ -460,7 +460,7 @@ index 7a091f4..ac7618f 100644
      fn callback_failure_stays_latched_until_the_generator_is_recreated() {
          unsafe extern "C" fn create(_: *mut *mut c_void, _: *mut Header, _: *const c_void) -> u32 {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index 8b06c25..a69789a 100644
+index 8b06c25..9ec0824 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1035,6 +1035,8 @@ fn create() -> windows::core::Result<Host> {
@@ -482,15 +482,54 @@ index 8b06c25..a69789a 100644
  mod place;
  pub(crate) use place::PlaceCopy;
  pub(crate) mod rec;
-@@ -9681,6 +9686,7 @@ impl Host {
+@@ -9033,6 +9038,22 @@ const DIRECT_SYNC_INTERVAL: u32 = 0;
+ /// frame queued ahead on the GPU (zero GPU idle bubble) while stopping
+ /// `victory-submit` from bursting two frames back-to-back into `Present(0, 0)`
+ /// and stalling for 2x GPU frame time on the next fence (the 2x sawtooth comb).
++/// Set while frame generation on VIctory's own queue gives the headset its
++/// pictures (a generated one, then the real one).
++static VR_DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++/// The real frame the headset is to get when the window's is shown: the
++/// generator's copy of it, its state, its description and the interface's
++/// plane with its state.
++struct VrReal(
++    ID3D12Resource,
++    u32,
++    D3D12_RESOURCE_DESC,
++    Option<(ID3D12Resource, u32)>,
++);
++// SAFETY: free-threaded D3D12 resources and plain data.
++unsafe impl Send for VrReal {}
++static VR_REAL: std::sync::Mutex<Option<VrReal>> = std::sync::Mutex::new(None);
++
+ fn present_pace() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+     *ON.get_or_init(|| std::env::var_os("VICTORY_PRESENT_PACE").is_none_or(|v| v != "0"))
+@@ -9681,6 +9702,12 @@ impl Host {
              format
          };
          let (width, height) = (desc.Width as u32, desc.Height);
-+        self.vr_show(texture, state, &desc, overlay);
++        // With frame generation on VIctory's own queue the headset gets the
++        // generated picture at its present and the real one at its own
++        // (`present_direct`, `flush_deferred`): not here.
++        if !VR_DIRECT.load(Ordering::Relaxed) {
++            self.vr_show(texture, state, &desc, overlay);
++        }
          let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
          if crate::framegen::proxy_failed()
              && presenter.as_ref().is_some_and(|p| p.framegen.is_some())
-@@ -10103,6 +10109,8 @@ impl Host {
+@@ -9858,6 +9885,10 @@ impl Host {
+                     return shown;
+                 }
+                 crate::framegen::direct_plain();
++                // Nothing was generated: the headset gets the real frame now.
++                if VR_DIRECT.swap(false, Ordering::Relaxed) {
++                    self.vr_show(texture, state.0 as u32, &desc, overlay);
++                }
+             }
+             let copy = match slot {
+                 Some(i) => &p.ahead[i].0,
+@@ -10103,6 +10134,8 @@ impl Host {
              if let Some(u) = &ui {
                  u.finish(copy);
              }
@@ -499,7 +538,7 @@ index 8b06c25..a69789a 100644
              let shot = if last {
                  list.ResourceBarrier(&[transition(
                      &back,
-@@ -10121,6 +10129,8 @@ impl Host {
+@@ -10121,6 +10154,8 @@ impl Host {
              };
              #[cfg(not(feature = "diagnostics"))]
              let _ = frame;
@@ -508,7 +547,7 @@ index 8b06c25..a69789a 100644
              if composed {
                  list.ResourceBarrier(&[transition(
                      &back,
-@@ -10191,6 +10201,7 @@ impl Host {
+@@ -10191,6 +10226,7 @@ impl Host {
              let started = timing.then(std::time::Instant::now);
              // The proxy paces generated frames against the display.
              let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
@@ -516,6 +555,67 @@ index 8b06c25..a69789a 100644
              let kind = if generated { "proxy" } else { "real" };
              let presented =
                  self.after_present(p, frame, started, status, generated, kind, &mut showing);
+@@ -10453,12 +10489,43 @@ impl Host {
+                 "gen",
+             );
+         }
++        // The headset's pictures: the generated one now, the real one (the
++        // generator's own copy of it, without the interface, as the
++        // headset's pass takes it) when the window's real frame is shown.
++        let for_headset = crate::vr::enabled().then(|| {
++            let read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE.0 as u32;
++            let plane = overlay.map(|(over, over_state, ..)| (over.clone(), over_state.0 as u32));
++            // SAFETY: a live resource.
++            let made = unsafe { generated.GetDesc() };
++            (read, plane, made)
++        });
+         if status == windows::Win32::Foundation::S_OK {
+             *deferred = Some(frame);
+             crate::framegen::deferred(flown);
+             showing.end();
++            if let Some((read, plane, made)) = for_headset {
++                if !VR_DIRECT.swap(true, Ordering::Relaxed) {
++                    tracing::info!("vr: generated frames go to the headset too");
++                }
++                self.vr_show(
++                    &generated,
++                    read,
++                    &made,
++                    plane.as_ref().map(|(over, state)| (over, *state)),
++                );
++                *VR_REAL.lock().unwrap_or_else(|e| e.into_inner()) =
++                    Some(VrReal(scene.clone(), read, made, plane));
++            }
+             return Some(Some(false));
+         }
++        if VR_DIRECT.swap(false, Ordering::Relaxed) {
++            self.vr_show(
++                texture,
++                state.0 as u32,
++                desc,
++                overlay.map(|(over, over_state, ..)| (over, over_state.0 as u32)),
++            );
++        }
+         static ONCE: std::sync::Once = std::sync::Once::new();
+         ONCE.call_once(|| {
+             tracing::warn!(
+@@ -10607,6 +10674,16 @@ impl Host {
+         self.present_real(p, frame, true, &mut showing);
+         showing.end();
+         crate::framegen::deferred_presented(trigger);
++        // The headset's real picture, half a frame after its generated one.
++        let real = VR_REAL.lock().unwrap_or_else(|e| e.into_inner()).take();
++        if let Some(VrReal(scene, read, made, plane)) = real {
++            self.vr_show(
++                &scene,
++                read,
++                &made,
++                plane.as_ref().map(|(over, state)| (over, *state)),
++            );
++        }
+     }
+ 
+     /// On the sender between submissions.
 diff --git a/crates/victory-gpu/src/host/panel.rs b/crates/victory-gpu/src/host/panel.rs
 index 24bd125..49696f9 100644
 --- a/crates/victory-gpu/src/host/panel.rs
@@ -3466,10 +3566,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..2f7b42c
+index 0000000..4b7d9be
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1939 @@
+@@ -0,0 +1,1958 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -5148,7 +5248,26 @@ index 0000000..2f7b42c
 +            && !flow.failed
 +            && let Some(want) = flow.want
 +        {
-+            match self.make_swapchain(want) {
++            // A picture larger than the runtime gives an image for (4K, two
++            // eyes side by side) is drawn into one of 2560x1440 for each eye
++            // instead: the eyes' pass draws at the image's own size.
++            let mut made = self.make_swapchain(want);
++            let mut want = want;
++            if let Err(e) = &made
++                && self.stereo
++                && want.0 > 2560
++            {
++                tracing::warn!(
++                    error = %e,
++                    width = want.0,
++                    height = want.1,
++                    "vr: the runtime gave no image of the picture's size; one of 2560x1440 is asked for"
++                );
++                want.0 = 2560;
++                want.1 = 1440;
++                made = self.make_swapchain(want);
++            }
++            match made {
 +                Ok((images, format)) => {
 +                    flow.images = images;
 +                    flow.size = (want.0, want.1);
@@ -11910,7 +12029,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..f01ba17 100644
+index cd346d4..d648e68 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -12020,7 +12139,7 @@ index cd346d4..f01ba17 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,224 @@ VICTORY_LOG=info
+@@ -518,6 +611,236 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12061,6 +12180,18 @@ index cd346d4..f01ba17 100644
 +# choices: 0.7|0.8|0.9|1|1.1|1.2|1.3
 +# label: VR zoom
 +VICTORY_VR_ZOOM=1
++
++# The sharpest picture in the headset: the game draws at 3840x2160 while VR is
++# on, whatever the output resolution above says for the flat screen. Much
++# slower; switch it off for more frames a second. Applies at the next start.
++# label: VR sharpest picture (4K)
++VICTORY_VR_SHARP=1
++
++# Frame generation in the headset: a generated picture between every two real
++# ones (AMD's, with FSR 4 on), so the headset gets twice the pictures the game
++# draws. Switch it off if moving things smear. Applies at the next start.
++# label: VR frame generation
++VICTORY_VR_FRAMEGEN=1
 +
 +# How bright the game's picture is in the headset. A headset's screens fill
 +# the whole view, so daylight glares more than on a monitor: lower it if the
@@ -12246,10 +12377,10 @@ index cd346d4..f01ba17 100644
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..3bee297 100755
+index f8adb10..74a9777 100755
 --- a/run.sh
 +++ b/run.sh
-@@ -130,6 +130,56 @@ if [ -f "$root/run.conf" ]; then
+@@ -130,6 +130,78 @@ if [ -f "$root/run.conf" ]; then
  fi
  export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
  for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
@@ -12281,6 +12412,13 @@ index f8adb10..3bee297 100755
 +      [ -e "$vr_active" ] || [ "${VICTORY_VR_TEST:-}" = 1 ] || [ "${VICTORY_VR_MIRROR:-}" = 1 ] || stop "VR: no OpenXR runtime is active for this user" "Start WiVRn (or another runtime) and connect the headset first, or take VICTORY_VR out."
 +      mkdir -p "$WINEPREFIX/drive_c/openxr" && cp -f "$vr_bridge" "$WINEPREFIX/drive_c/openxr/wineopenxr64.json"
 +      export VICTORY_VR_LOADER=$(win "$vr_loader")
++      # The sharpest picture for the headset (VICTORY_VR_SHARP, on unless 0): the game's
++      # output is 3840x2160 for this run, whatever run.conf says for the flat screen (the
++      # headset's picture is made at the output's size, and it shows only the middle of it).
++      if [ "${VICTORY_VR_SHARP:-1}" != 0 ]; then
++        export VICTORY_OUTPUT=3840x2160
++        echo "VR: the sharpest picture (VICTORY_VR_SHARP): the output is 3840x2160 for this run."
++      fi
 +      # A test run never goes to a headset, even with a runtime running (a headset left
 +      # connected would give it its own head and controllers, and show the test in it).
 +      if [ "${VICTORY_VR_TEST:-}" = 1 ]; then export XR_RUNTIME_JSON=/nonexistent; fi
@@ -12288,7 +12426,22 @@ index f8adb10..3bee297 100755
 +      # menu opens with the right grip held and the left stick pushed left. Its own
 +      # first-person and camera options are not for VR, which places the camera itself.
 +      if [ "${VICTORY_VR_MENYOO:-1}" = 0 ]; then unset VICTORY_MENYOO; fi
-+      for off in VICTORY_MAKO VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FIDELITYFX_FRAMEGEN_DIRECT VICTORY_NR; do
++      # Frame generation for the headset (VICTORY_VR_FRAMEGEN): AMD's, on VIctory's own
++      # queue (the direct kind: each generated picture is presented as a real one is, so it
++      # goes to the headset too). MAKO's works on the window's swap chain alone and stays off.
++      vr_off="VICTORY_MAKO VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FIDELITYFX_FRAMEGEN_DIRECT VICTORY_NR"
++      # On unless VICTORY_VR_FRAMEGEN=0, where it is installed and FSR 4 is on (it works on
++      # FSR's frames).
++      if [ "${VICTORY_VR_FRAMEGEN:-1}" != 0 ]; then
++        if [ -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ] && [ -n "${VICTORY_FSR:-}" ]; then
++          export VICTORY_FIDELITYFX_FRAMEGEN=1 VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1
++          vr_off="VICTORY_MAKO VICTORY_NR"
++          echo "VR: frame generation is on (VICTORY_VR_FRAMEGEN): the headset gets a generated picture between every two real ones."
++        else
++          echo "VR: no frame generation (it needs FSR 4 on, VICTORY_FSR, and ./setup.sh fsr4)."
++        fi
++      fi
++      for off in $vr_off; do
 +        if [ -n "${!off:-}" ] && [ "${!off}" != 0 ]; then echo "VR is on: $off is off for this run."; fi
 +        unset "$off"
 +      done
@@ -12306,7 +12459,7 @@ index f8adb10..3bee297 100755
  # Hardware ray tracing (DXR 1.1) is the default RT path; VICTORY_HW_RT=0 falls
  # back to software RT, and GPUs lacking DXR 1.1 fall back automatically inside victory.exe.
  if [ "${VICTORY_HW_RT:-1}" != 0 ]; then
-@@ -213,7 +263,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -213,7 +285,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
    if [ "${BENCH_USE_CONF:-0}" != 1 ]; then
      unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
        VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
@@ -12316,7 +12469,7 @@ index f8adb10..3bee297 100755
      if [ "$bench_profile" = buildwatch ]; then
        export CONSOLE=series-x VICTORY_FSR=quality VICTORY_OUTPUT=2560x1440 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
      else
-@@ -242,6 +293,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -242,6 +315,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
  fi
  source "$root/tools/ui-plane-default.sh"
  ui_plane_default "$mode" "$bench"
@@ -12416,7 +12569,7 @@ index f8adb10..3bee297 100755
  if [ "${VICTORY_FIDELITYFX_FRAMEGEN:-}" = 1 ] && [ "$mode" = play ] && [ ! -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ]; then
    stop "frame generation is not installed" "Run ./setup.sh fsr4 in $root, then start again. (Or take VICTORY_FIDELITYFX_FRAMEGEN out of run.conf.)"
  fi
-@@ -320,7 +464,22 @@ case "${STEAM_UID_MAP:-auto}" in
+@@ -320,7 +486,22 @@ case "${STEAM_UID_MAP:-auto}" in
      ;;
    *) echo "STEAM_UID_MAP must be auto, 0 or 1." >&2; exit 1;;
  esac
@@ -12442,7 +12595,7 @@ index f8adb10..3bee297 100755
  if [ "$code" -eq 53 ]; then
 diff --git a/tools/vr-test.sh b/tools/vr-test.sh
 new file mode 100755
-index 0000000..be2bf31
+index 0000000..3b520f0
 --- /dev/null
 +++ b/tools/vr-test.sh
 @@ -0,0 +1,58 @@
@@ -12479,7 +12632,7 @@ index 0000000..be2bf31
 +: > "$log"
 +# What a test changes in a menu goes into a copy of the settings, never into run.conf.
 +cp -f "$root/run.conf" "$out/run.conf" 2>/dev/null || : > "$out/run.conf"
-+(cd "$root" && EXE="$exe" VR_TEST_MENYOO="${VR_TEST_MENYOO:-0}" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO="${VR_TEST_MENYOO:-0}" \
++(cd "$root" && EXE="$exe" VR_TEST_MENYOO="${VR_TEST_MENYOO:-0}" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_VR_SHARP=0 VICTORY_VR_FRAMEGEN=0 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO="${VR_TEST_MENYOO:-0}" \
 +  VICTORY_CAPTURE="Z:${out//\//\\}" "$@" > "$log" 2>&1 &)
 +# In play once the camera has found the player's skeleton.
 +for _ in $(seq 1 150); do
