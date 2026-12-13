@@ -98,6 +98,7 @@ of a checkout a change does not fit.
 | Crouch by headset height | Not working, off by default |
 | Two-handed grip: the left hand on the barrel steers it | Works in test runs (pistol, assault rifle); not confirmed in the headset |
 | A crosshair where the gun aims | Works in test pictures; not confirmed in the headset |
+| Reload by hand: grab the magazine, hand to the hip, back to the gun | Works in test runs (the game reloads); the magazine itself is not in the hand |
 | Dual wielding | Not done: the game holsters a second gun instead of putting it in the left hand |
 
 In the headset, hold the right grip and press the left controller's menu button for the **VR settings menu**

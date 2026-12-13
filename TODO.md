@@ -40,7 +40,12 @@ it on.
 - [ ] Barrel direction for every weapon (learned per weapon while aiming; only the pistol is verified)
 - [ ] Aiming down sights by bringing the gun to the eye
 - [ ] The holstered gun is shown in the hand when not aiming
-- [ ] Reloading, weapon switching by gesture, melee, throwables
+- [ ] Reload by hand is in (left grip at the magazine, hand to the hip, back to the magazine: the game reloads; checked in a test run by the ammunition counter), unconfirmed in the headset. The magazine does not come out in the hand: it stays in the gun until the game's own reload swaps it, and the left hand does not follow that animation
+- [ ] The magazine in the hand: the gun's magazine is a bone of its skeleton (`wpn_anim_mag`), but writing its place does not move what is drawn; another way is needed
+- [ ] Guns whose model has no `wpn_anim_mag` bone (revolvers, shotguns?) have no reload by hand yet
+- [ ] Weapon switching by gesture, melee, throwables
+- [ ] During cutscenes and fades the interface plane shows as a dark box in the middle of the view
+- [ ] Hand placement on the gun still needs a close side view to judge; one side picture showed the right hand open in front of the grip
 - [ ] Picking guns up from the world with the hands
 - [ ] LARP and VODKA still have the older gun code (the gun trails the hand and shakes with recoil there): their VR changes need this fix carried over
 

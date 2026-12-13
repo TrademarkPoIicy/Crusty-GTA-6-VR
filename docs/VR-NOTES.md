@@ -252,3 +252,19 @@ an instance of the game runs.
 - `aim_pulse`: a weapon just drawn gets the left trigger for up to 3.5 s. In runs with no pad the title only
   sometimes aimed on it (and sometimes did not draw the weapon at all without the trigger held).
 - Tests must not call `equip` again while a weapon is being drawn: it puts it away.
+
+## Reload by hand; a weapon's parts (2026-12-13)
+
+- A skeleton's parts: count at `+0x14`, pointers from `+0x18`; each part has a table at `+0x20` (size at `+0x18`,
+  a power of two) of 8-byte entries, hash of the name and bone number (`0xffffffff`: empty), and its bone count
+  at `+0x6c`. The look-up `0x746e0` walks these (`0x47dc0` for one part).
+- The assault rifle's model (86 bones): `wpn_root` 0, `wap_receiver` 1, `wpn_holster` 2, `wpn_main` 3, `wap_barrel`
+  5, `wap_bolt` 6, `wap_handguard` 8, `wap_mag` 9, `wap_sight_r` 12, `wap_stock` 13, `wap_trigger` 14,
+  `wpn_anim_ammo_01..03`, `wpn_anim_safety` 27, `wpn_vfx_eject` 28, `wap_muzzle` 30, `wpn_anim_bolt` 33,
+  `wpn_anim_mag` 55 (at 0.064, 0, 0.012; five cartridges hang on it), `wpn_vfx_muzzle` 62. Barrel +X, top +Z.
+- `vrhands::reload_step`: No, Out (left grip within 13 cm of the magazine's middle), Fresh (hand 42 cm below the
+  head and not out ahead), then back at the magazine: `reload_press()` holds the title's B for 250 ms. The
+  ammunition counter in a test run went back to 40 with the reserve down by 40.
+- Writing the magazine's bones in the weapon's pose when its matrix is set does not move what is drawn, and
+  those runs were black for most of their frames.
+- The reload is B on the pad.

@@ -5852,7 +5852,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..dd2053f 100644
+index fb24983..fcbb529 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -5923,7 +5923,7 @@ index fb24983..dd2053f 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,279 @@ mod host {
+@@ -2301,8 +2307,283 @@ mod host {
          }
      }
  
@@ -5983,6 +5983,8 @@ index fb24983..dd2053f 100644
 +            });
 +            return Some(PadState {
 +                left_y: *WALK,
++                // The reload by hand presses the title's reload button.
++                buttons: if crate::vrhands::reload_press() { B } else { 0 },
 +                left_trigger: 1.0,
 +                right_trigger: if fire && BEGAN.elapsed().as_secs() % 2 == 1 {
 +                    1.0
@@ -6050,6 +6052,8 @@ index fb24983..dd2053f 100644
 +                vr.left_grip > 0.5 && !crate::vrhands::left_hand_at_gun(),
 +                LEFT_SHOULDER,
 +            ),
++            // The reload by hand presses the title's reload button.
++            (crate::vrhands::reload_press(), B),
 +            (vr.right_grip > 0.5, RIGHT_SHOULDER),
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
@@ -6203,7 +6207,7 @@ index fb24983..dd2053f 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2588,24 @@ mod host {
+@@ -2311,13 +2592,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6231,7 +6235,7 @@ index fb24983..dd2053f 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2880,10 @@ mod host {
+@@ -2592,7 +2884,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -7583,10 +7587,10 @@ index 0000000..8f150d3
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..4977928
+index 0000000..4dd0a4b
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1028 @@
+@@ -0,0 +1,1291 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -8399,6 +8403,10 @@ index 0000000..4977928
 +        return skin();
 +    };
 +    GUN_SKINS.fetch_add(1, Ordering::Relaxed);
++    // The skeleton of the right hand's weapon, for moving its magazine.
++    if object == CARRIED[1].load(Ordering::Relaxed) {
++        RIGHT_SKELETON.store(skeleton, Ordering::Relaxed);
++    }
 +    // SAFETY: as above: the skeleton's pose buffer and its counts.
 +    let (pose, bones, slots) = unsafe {
 +        (
@@ -8424,6 +8432,103 @@ index 0000000..4977928
 +            "vr: guns: a carried weapon's skeleton is skinned through the hooks"
 +        );
 +    }
++    // Once for each weapon skeleton: which of the parts a weapon's model may
++    // name it has, and where each is in the weapon (a test run's log).
++    {
++        static PROBED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
++        let mut probed = PROBED.lock().unwrap_or_else(|e| e.into_inner());
++        if !probed.contains(&skeleton) && probed.len() < 8 && (1..=512).contains(&slots) {
++            probed.push(skeleton);
++            let base = BASE.load(Ordering::Relaxed);
++            let mut found = Vec::new();
++            for name in PART_NAMES {
++                let mut index = -1i32;
++                // SAFETY: the title's bone look-up on a live skeleton; it reads.
++                let has = base != 0
++                    && unsafe {
++                        let look_up: extern "system" fn(usize, u32, *mut i32) -> bool =
++                            std::mem::transmute(base + cam::BONE_INDEX);
++                        look_up(skeleton, cam::bone_hash(name), &mut index)
++                    };
++                if has && index >= 0 && index < bones {
++                    // SAFETY: the bone's slot and transform in the live pose.
++                    let at = unsafe {
++                        let slot = ((pose + slots as usize * 0x60 + 0x30 + index as usize * 2)
++                            as *const i16)
++                            .read_unaligned();
++                        (slot >= 0 && i32::from(slot) < slots).then(|| {
++                            cam::read_floats::<3>(
++                                pose + (slots as usize + 1) * 0x30 + slot as usize * 0x30 + 0x10,
++                            )
++                        })
++                    };
++                    found.push((*name, index, at.flatten()));
++                }
++            }
++            // Every part by its name's hash, with its bone and place (the
++            // skeleton's parts each keep a table of hash and bone number).
++            let mut all = Vec::new();
++            // SAFETY: the live skeleton's own tables, each pointer checked.
++            unsafe {
++                let parts = ((skeleton + 0x14) as *const i32)
++                    .read_unaligned()
++                    .clamp(0, 8) as usize;
++                let mut first = 0u32;
++                for k in 0..parts {
++                    let Some(part) =
++                        cam::read_usize(skeleton + 0x18 + k * 8).filter(|p| *p >= 0x1_0000)
++                    else {
++                        break;
++                    };
++                    let size = cam::read::<4>(part + 0x18)
++                        .map_or(0, u32::from_le_bytes)
++                        .min(4096);
++                    let table = cam::read_usize(part + 0x20).unwrap_or(0);
++                    for i in 0..size as usize {
++                        let (Some(hash), Some(index)) = (
++                            cam::read::<4>(table + i * 8).map(u32::from_le_bytes),
++                            cam::read::<4>(table + i * 8 + 4).map(u32::from_le_bytes),
++                        ) else {
++                            break;
++                        };
++                        if hash == u32::MAX {
++                            continue;
++                        }
++                        let bone = (first + index) as usize;
++                        let slot = ((pose + slots as usize * 0x60 + 0x30 + bone * 2) as *const i16)
++                            .read_unaligned();
++                        let at = (bone < bones as usize && slot >= 0 && i32::from(slot) < slots)
++                            .then(|| {
++                                cam::read_floats::<3>(
++                                    pose + (slots as usize + 1) * 0x30
++                                        + slot as usize * 0x30
++                                        + 0x10,
++                                )
++                            })
++                            .flatten();
++                        all.push(format!(
++                            "{hash:08x}:{bone}:{}",
++                            at.map_or(String::from("?"), |[x, y, z]| format!(
++                                "{x:.3},{y:.3},{z:.3}"
++                            ))
++                        ));
++                    }
++                    first += u32::from(cam::read::<2>(part + 0x6c).map_or(0, u16::from_le_bytes));
++                }
++            }
++            tracing::info!(
++                skeleton = format_args!("{skeleton:#x}"),
++                all = all.join(" "),
++                "vr: guns: every part of a carried weapon's model (hash of its name: bone: place)"
++            );
++            tracing::info!(
++                skeleton = format_args!("{skeleton:#x}"),
++                bones,
++                parts = ?found,
++                "vr: guns: the named parts of a carried weapon's model (name, bone, place in the weapon)"
++            );
++        }
++    }
 +    let lift = *LIFT;
 +    let usable = lift != 0.0 && pose >= 0x1_0000 && (1..=512).contains(&slots);
 +    let at = |slot: usize| pose + (slots as usize + 1) * 0x30 + slot * 0x30 + 0x18;
@@ -8447,6 +8552,168 @@ index 0000000..4977928
 +        }
 +    }
 +}
++
++/// The skeleton of the weapon in the right hand, once it was skinned.
++static RIGHT_SKELETON: AtomicUsize = AtomicUsize::new(0);
++
++/// The magazine of the right hand's weapon: its bone (`wpn_anim_mag`, which
++/// the title's reload animation moves) with all that hangs on it, each with
++/// where its transform is and its place at rest; for which skeleton.
++struct Magazine {
++    skeleton: usize,
++    /// Where the magazine is in the weapon at rest.
++    at: Vec3,
++    /// How many bones are on it (itself, its cartridges).
++    bones: usize,
++}
++static MAGAZINE: Mutex<Option<Magazine>> = Mutex::new(None);
++
++/// Finds the magazine of the right hand's weapon (or gives the one found).
++fn magazine(base: usize) -> Option<std::sync::MutexGuard<'static, Option<Magazine>>> {
++    let skeleton = RIGHT_SKELETON.load(Ordering::Relaxed);
++    if skeleton == 0 || base == 0 {
++        return None;
++    }
++    let mut kept = MAGAZINE.lock().unwrap_or_else(|e| e.into_inner());
++    if kept.as_ref().is_some_and(|m| m.skeleton == skeleton) {
++        return Some(kept);
++    }
++    // SAFETY: the live skeleton of the weapon in the hand: its counts, its
++    // pose and its parents' table, each pointer checked before it is read.
++    let found = unsafe {
++        let pose = cam::read_usize(skeleton)?;
++        let bones = ((skeleton + 0x1d4) as *const i32).read_unaligned();
++        let slots = ((skeleton + 0x1d8) as *const i32).read_unaligned();
++        if pose < 0x1_0000 || !(1..=512).contains(&bones) || !(1..=512).contains(&slots) {
++            return None;
++        }
++        let (bones, slots) = (bones as usize, slots as usize);
++        let mut index = -1i32;
++        let look_up: extern "system" fn(usize, u32, *mut i32) -> bool =
++            std::mem::transmute(base + cam::BONE_INDEX);
++        if !look_up(skeleton, cam::bone_hash("wpn_anim_mag"), &mut index)
++            || index < 0
++            || index as usize >= bones
++        {
++            return None;
++        }
++        let root = index as usize;
++        // Each bone's parent, as the player's rig reads them.
++        let part = cam::read_usize(skeleton + 0x18)?;
++        let first = cam::read_usize(part + 0x40)?;
++        let own = cam::read::<2>(part + 0x6c).map_or(0, u16::from_le_bytes) as usize;
++        let rest = cam::read_usize(skeleton + 0x198).unwrap_or(0);
++        let parent = |bone: usize| -> i32 {
++            let at = if bone < own {
++                first + bone * 2
++            } else if rest >= 0x1_0000 {
++                rest + (bone - own) * 2
++            } else {
++                return -1;
++            };
++            cam::read::<2>(at).map_or(-1, |b| i32::from(i16::from_le_bytes(b)))
++        };
++        let transform = |bone: usize| -> Option<usize> {
++            let slot =
++                cam::read::<2>(pose + slots * 0x60 + 0x30 + bone * 2).map(i16::from_le_bytes)?;
++            (slot >= 0 && (slot as usize) < slots)
++                .then(|| pose + (slots + 1) * 0x30 + slot as usize * 0x30)
++        };
++        let mut on = Vec::new();
++        for bone in 0..bones {
++            // On the magazine: the magazine itself or one whose chain of
++            // parents comes to it.
++            let (mut at, mut steps) = (bone as i32, 0);
++            while at >= 0 && at as usize != root && steps < 32 {
++                at = parent(at as usize);
++                steps += 1;
++            }
++            if at as usize == root
++                && let Some(to) = transform(bone)
++                && let Some(place) = cam::read_floats::<3>(to + 0x10)
++                && !on.iter().any(|(t, _)| *t == to)
++            {
++                on.push((to, place));
++            }
++        }
++        let at = transform(root).and_then(|to| cam::read_floats::<3>(to + 0x10))?;
++        Magazine {
++            skeleton,
++            at: Vec3::new(at[0], at[1], at[2]),
++            bones: on.len(),
++        }
++    };
++    tracing::info!(
++        at = ?[found.at.x, found.at.y, found.at.z],
++        bones = found.bones,
++        "vr: guns: the magazine of the weapon in the hand (its place in the weapon, the bones on it)"
++    );
++    *kept = Some(found);
++    Some(kept)
++}
++
++/// Where the magazine of the right hand's weapon is taken hold of, in the
++/// weapon's own axes (its barrel's, across it, its top): the middle of the
++/// magazine's body, a little below the bone it hangs on. Writing the bone's
++/// place does not move the magazine that is drawn (tried), so the hand goes
++/// to it and the title's own reload moves it.
++pub(crate) fn magazine_at() -> Option<Vec3> {
++    let kept = magazine(BASE.load(Ordering::Relaxed))?;
++    kept.as_ref().map(|m| m.at + Vec3::new(0.0, 0.0, -0.07))
++}
++
++/// Names a weapon's model may give its parts (as other titles of this
++/// engine do, and guesses), looked for on each carried weapon's skeleton.
++const PART_NAMES: &[&str] = &[
++    "gun_root",
++    "gun_main",
++    "gun_gripr",
++    "gun_gripl",
++    "gun_muzzle",
++    "gun_magazine",
++    "gun_mag",
++    "gun_clip",
++    "gun_ammo",
++    "gun_barrels",
++    "gun_barrel",
++    "gun_vfx_eject",
++    "gun_slide",
++    "gun_bolt",
++    "gun_cockr",
++    "gun_trigger",
++    "gun_hammer",
++    "gun_stock",
++    "gun_charginghandle",
++    "magazine",
++    "mag",
++    "clip",
++    "wapclip",
++    "wapgrip",
++    "wapsupp",
++    "wapscop",
++    "wapflshlasr",
++    "wapstck",
++    "wapbarrel",
++    "muzzle",
++    "grip",
++    "gripl",
++    "gripr",
++    "ik_l_hand",
++    "ik_r_hand",
++    "ph_l_hand",
++    "ph_r_hand",
++    "gun_gripl_fk",
++    "gun_fgrip",
++    "foregrip",
++    "gun_magrelease",
++    "gun_safety",
++    "gun_sight",
++    "root",
++    "weapon_root",
++    "gun_drum",
++    "gun_feed",
++    "gun_cover",
++];
 +
 +/// `VICTORY_VR_TEST_GUN_LIFT=<metres>` (a test run): each carried weapon is
 +/// drawn that much higher (along its own up), to see the weapon moved.
@@ -8617,10 +8884,10 @@ index 0000000..4977928
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..cd4c6cd
+index 0000000..e3701ad
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,1276 @@
+@@ -0,0 +1,1425 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -8914,6 +9181,15 @@ index 0000000..cd4c6cd
 +            Some(Tracked { pos: right, rot }),
 +        ];
 +    }
++    if let Some(left) = test_reload() {
++        return [
++            Some(Tracked { pos: left, rot }),
++            Some(Tracked {
++                pos: Vec3::new(0.2, -0.3, -0.4),
++                rot,
++            }),
++        ];
++    }
 +    [-0.2f32, 0.2].map(|x| {
 +        Some(Tracked {
 +            pos: Vec3::new(x, -0.3, -0.4)
@@ -8958,7 +9234,124 @@ index 0000000..cd4c6cd
 +/// Whether the left hand is by the right hand's weapon or holds it: its
 +/// grip button is then the hold on the weapon, not the title's shoulder button.
 +pub(crate) fn left_hand_at_gun() -> bool {
-+    NEAR.load(Ordering::Relaxed) || SUPPORTED.load(Ordering::Relaxed)
++    NEAR.load(Ordering::Relaxed)
++        || SUPPORTED.load(Ordering::Relaxed)
++        || RELOAD.lock().unwrap_or_else(|e| e.into_inner()).step != Reloading::No
++}
++
++/// The reload done by hand, as in VR shooters: take hold of the magazine
++/// (the left grip, with the hand at the weapon's magazine), take the hand
++/// down to the hip for a fresh one, and bring it back to the magazine's
++/// place: the title then reloads (its own button), and its own animation
++/// changes the magazine in the weapon.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++enum Reloading {
++    No,
++    /// The old magazine is in the hand: on the way to the hip.
++    Out,
++    /// A fresh one is in the hand: on the way back to the weapon.
++    Fresh,
++}
++struct Reload {
++    step: Reloading,
++    since: Option<Instant>,
++    /// Until when the title's reload button is held, and no new reload begins.
++    press_until: Option<Instant>,
++    rest_until: Option<Instant>,
++}
++static RELOAD: Mutex<Reload> = Mutex::new(Reload {
++    step: Reloading::No,
++    since: None,
++    press_until: None,
++    rest_until: None,
++});
++
++/// Whether the title's reload button is to be held now (the fresh magazine
++/// has just been brought to the weapon).
++pub(crate) fn reload_press() -> bool {
++    RELOAD
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .press_until
++        .is_some_and(|until| Instant::now() < until)
++}
++
++/// One step of the reload by hand: `to_magazine` is how far the left hand
++/// is from the magazine's place, `at_hip` whether it is down at the hip,
++/// `squeezed` whether its grip is held.
++fn reload_step(to_magazine: Option<f32>, at_hip: bool, squeezed: bool) {
++    if victory_gpu::vr::setting("VICTORY_VR_RELOAD", 1.0, 0.0..=1.0) < 0.5 {
++        return;
++    }
++    let mut reload = RELOAD.lock().unwrap_or_else(|e| e.into_inner());
++    let now = Instant::now();
++    let by_magazine = to_magazine.is_some_and(|d| d < 0.13);
++    let next = match reload.step {
++        Reloading::No
++            if by_magazine && squeezed && reload.rest_until.is_none_or(|until| now >= until) =>
++        {
++            Some(Reloading::Out)
++        }
++        Reloading::Out if at_hip => Some(Reloading::Fresh),
++        Reloading::Fresh if by_magazine => {
++            reload.press_until = Some(now + std::time::Duration::from_millis(250));
++            reload.rest_until = Some(now + std::time::Duration::from_millis(2500));
++            Some(Reloading::No)
++        }
++        // Given up: the weapon was put away, or the hand went elsewhere for long.
++        Reloading::Out | Reloading::Fresh
++            if to_magazine.is_none()
++                || reload
++                    .since
++                    .is_some_and(|since| now.duration_since(since).as_secs() >= 10) =>
++        {
++            Some(Reloading::No)
++        }
++        _ => None,
++    };
++    if let Some(step) = next {
++        tracing::info!(
++            from = ?reload.step,
++            to = ?step,
++            reloads = reload.press_until.is_some_and(|until| now < until),
++            "vr: guns: the reload by hand"
++        );
++        reload.step = step;
++        reload.since = Some(now);
++    }
++}
++
++/// `VICTORY_VR_TEST_RELOAD=1` (a test run): the left stand-in hand does the
++/// reload by hand every eight seconds: to the magazine, down to the hip,
++/// back to the magazine, then away. Gives where it is now (as the head sees
++/// it), from the right hand's place and the magazine's place in the weapon.
++fn test_reload() -> Option<Vec3> {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_RELOAD").is_some_and(|v| v == "1")
++    });
++    if !*ON {
++        return None;
++    }
++    static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
++    let t = BEGAN.elapsed().as_secs_f32() % 8.0;
++    let right = Vec3::new(0.2, -0.3, -0.4);
++    // The stand-in right hand points level and straight ahead: the weapon's
++    // barrel is along -z, its top along +y, its side along +x.
++    let magazine = crate::vrguns::magazine_at().map(|at| {
++        let axis = crate::vrguns::barrel_axis(1);
++        let up = Vec3::new(0.0, 0.0, 1.0);
++        right
++            + Vec3::new(0.0, 0.0, -1.0) * at.dot(axis)
++            + Vec3::new(1.0, 0.0, 0.0) * at.dot(up.cross(axis))
++            + Vec3::new(0.0, 1.0, 0.0) * at.dot(up)
++    });
++    let hip = Vec3::new(-0.15, -0.6, -0.1);
++    let away = Vec3::new(-0.25, -0.3, -0.4);
++    Some(match (t, magazine) {
++        (t, Some(magazine)) if t < 1.5 || (3.0..4.5).contains(&t) => magazine,
++        (t, _) if (1.5..3.0).contains(&t) => hip,
++        _ => away,
++    })
 +}
 +
 +/// `VICTORY_VR_TEST_TWO_HANDS=1` (a test run): both stand-in hands are on
@@ -9008,9 +9401,32 @@ index 0000000..cd4c6cd
 +                + top * at.dot(up);
 +            (left.pos - place).length()
 +        });
++        let squeezed = victory_gpu::vr::pad()
++            .map_or(test_both() || test_reload().is_some(), |pad| {
++                pad.left_grip > 0.5
++            });
++        // The reload by hand: the magazine's place as the head sees it, and
++        // the hip (the hand well below the head and not out ahead).
++        let to_magazine = crate::vrguns::magazine_at().map(|at| {
++            let place = right.pos
++                + barrel * at.dot(axis)
++                + side * at.dot(up.cross(axis))
++                + top * at.dot(up);
++            (left.pos - place).length()
++        });
++        reload_step(
++            to_magazine,
++            left.pos.y < -0.42 && left.pos.z > -0.35,
++            squeezed,
++        );
++        if RELOAD.lock().unwrap_or_else(|e| e.into_inner()).step != Reloading::No
++            || to_magazine.is_some_and(|d| d < 0.13)
++        {
++            // The hand is at the magazine or on its way: not on the fore-end.
++            return None;
++        }
 +        near = (along > 0.10 && beside < 0.12 && reach.length() < 0.9)
 +            || to_place.is_some_and(|d| d < 0.16);
-+        let squeezed = victory_gpu::vr::pad().map_or(test_both(), |pad| pad.left_grip > 0.5);
 +        let held = SUPPORTED.load(Ordering::Relaxed);
 +        if !squeezed || !(held || near) {
 +            return None;
@@ -11034,7 +11450,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..1ee3c46 100644
+index cd346d4..89c8d35 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -11144,7 +11560,7 @@ index cd346d4..1ee3c46 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,185 @@ VICTORY_LOG=info
+@@ -518,6 +611,192 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -11310,6 +11726,13 @@ index cd346d4..1ee3c46 100644
 +# Applies at once.
 +# label: VR two-handed grip
 +VICTORY_VR_TWO_HANDS=1
++
++# Reload by hand: take hold of the magazine (left grip, with your left hand
++# at the gun's magazine), take your hand down to your hip for a fresh one,
++# and bring it back to the magazine's place. The game then reloads. The B
++# button still reloads too. Applies at once.
++# label: VR reload by hand
++VICTORY_VR_RELOAD=1
 +
 +# A mark in the headset's picture where the gun in your right hand is aiming,
 +# in place of the game's crosshair in the middle. 0: the game's crosshair, as
