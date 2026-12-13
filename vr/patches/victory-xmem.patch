@@ -61,6 +61,38 @@ index eaef9a1..e7e4f49 100644
  | `VICTORY_UI_PLANE=3840x2160` | The interface on a 4K plane of its own over the scene, with FSR too. **Set it whenever frame generation is on**: without it the interface glitches. Regular Series X play at `2560x1440` defaults to the 4K plane to keep map selections aligned (#887), including with FSR. Fixed benchmark profiles retain their previous defaults. At `1920x1080` without FSR a split plane is on by default. `VICTORY_UI_PLANE=0` opts out. |
  | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`: black bars on a screen that is not 16:9 |
  | `VICTORY_HDR=1` | HDR10 output: the game is told the display is HDR (`VICTORY_HDR_NITS`, 1000, is the peak brightness it is told) and presents PQ/BT.2020. Needs an HDR display and a surface that presents HDR (e.g. `gamescope --hdr-enabled`); without one the log says so and the frame goes out as SDR. Off by default; not tried on the test machine |
+diff --git a/VR-VERSION.md b/VR-VERSION.md
+new file mode 100644
+index 0000000..ee67cd5
+--- /dev/null
++++ b/VR-VERSION.md
+@@ -0,0 +1,26 @@
++# Crusty GTA 6 VR: versions
++
++The version being worked on is the first heading. Each version says what it set out to do and what is in it.
++
++## 0.1.1 (in progress)
++
++Goal: MAKO frame generation in the headset, with the two-eye depth picture kept.
++
++- Milestone 1 (done 2026-12-13): a Vulkan layer under MAKO that sees every picture it puts out (`tools/vr-layer`,
++  `VICTORY_VR_MAKO=1`). In a VR run with MAKO at 3x it counted 85 to 110 pictures a second against the game's 30.
++- Milestone 2: the two-eye picture goes through MAKO.
++- Milestone 3: MAKO's pictures reach the headset.
++
++## 0.1.0 (the baseline, 2026-12-13)
++
++What works at this point, as checked in the headset or in test runs:
++
++- Two-eye picture with depth from the game's depth map; 3840x2160 while VR is on.
++- Hands on the skeleton, guns held in the hand, two-hand grip, reload by hand, aim mark.
++- HUD placed for a headset, VR settings menu, on-screen mirror of the headset.
++- The mod menu from the Quest controllers: A and X held for a second open it, a stick moves, A selects, B goes back;
++  shown as a solid panel in the middle of the view.
++- Test runs go to the headset (`tools/vr-test.sh`) and save what the left eye was shown.
++
++Off or not done: AMD's frame generation (flickered in the headset), the stick-look lock at cars (untested), gun aim
++while driving, the magazine in the hand.
 diff --git a/apps/victory/src/hooks.rs b/apps/victory/src/hooks.rs
 index 8492416..b5b6a73 100644
 --- a/apps/victory/src/hooks.rs
@@ -460,7 +492,7 @@ index 7a091f4..ac7618f 100644
      fn callback_failure_stays_latched_until_the_generator_is_recreated() {
          unsafe extern "C" fn create(_: *mut *mut c_void, _: *mut Header, _: *const c_void) -> u32 {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index 8b06c25..b61b653 100644
+index 8b06c25..138414e 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1035,6 +1035,8 @@ fn create() -> windows::core::Result<Host> {
@@ -482,30 +514,17 @@ index 8b06c25..b61b653 100644
  mod place;
  pub(crate) use place::PlaceCopy;
  pub(crate) mod rec;
-@@ -9033,6 +9038,22 @@ const DIRECT_SYNC_INTERVAL: u32 = 0;
+@@ -9033,6 +9038,9 @@ const DIRECT_SYNC_INTERVAL: u32 = 0;
  /// frame queued ahead on the GPU (zero GPU idle bubble) while stopping
  /// `victory-submit` from bursting two frames back-to-back into `Present(0, 0)`
  /// and stalling for 2x GPU frame time on the next fence (the 2x sawtooth comb).
 +/// Set while frame generation on VIctory's own queue gives the headset its
 +/// pictures (a generated one, then the real one).
 +static VR_DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-+/// The real frame the headset is to get when the window's is shown: the
-+/// generator's copy of it, its state, its description and the interface's
-+/// plane with its state.
-+struct VrReal(
-+    ID3D12Resource,
-+    u32,
-+    D3D12_RESOURCE_DESC,
-+    Option<(ID3D12Resource, u32)>,
-+);
-+// SAFETY: free-threaded D3D12 resources and plain data.
-+unsafe impl Send for VrReal {}
-+static VR_REAL: std::sync::Mutex<Option<VrReal>> = std::sync::Mutex::new(None);
-+
  fn present_pace() -> bool {
      static ON: OnceLock<bool> = OnceLock::new();
      *ON.get_or_init(|| std::env::var_os("VICTORY_PRESENT_PACE").is_none_or(|v| v != "0"))
-@@ -9681,6 +9702,12 @@ impl Host {
+@@ -9681,6 +9689,12 @@ impl Host {
              format
          };
          let (width, height) = (desc.Width as u32, desc.Height);
@@ -518,7 +537,7 @@ index 8b06c25..b61b653 100644
          let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
          if crate::framegen::proxy_failed()
              && presenter.as_ref().is_some_and(|p| p.framegen.is_some())
-@@ -9858,6 +9885,10 @@ impl Host {
+@@ -9858,6 +9872,10 @@ impl Host {
                      return shown;
                  }
                  crate::framegen::direct_plain();
@@ -529,7 +548,7 @@ index 8b06c25..b61b653 100644
              }
              let copy = match slot {
                  Some(i) => &p.ahead[i].0,
-@@ -10103,6 +10134,8 @@ impl Host {
+@@ -10103,6 +10121,8 @@ impl Host {
              if let Some(u) = &ui {
                  u.finish(copy);
              }
@@ -538,7 +557,7 @@ index 8b06c25..b61b653 100644
              let shot = if last {
                  list.ResourceBarrier(&[transition(
                      &back,
-@@ -10121,6 +10154,8 @@ impl Host {
+@@ -10121,6 +10141,8 @@ impl Host {
              };
              #[cfg(not(feature = "diagnostics"))]
              let _ = frame;
@@ -547,7 +566,7 @@ index 8b06c25..b61b653 100644
              if composed {
                  list.ResourceBarrier(&[transition(
                      &back,
-@@ -10191,6 +10226,7 @@ impl Host {
+@@ -10191,6 +10213,7 @@ impl Host {
              let started = timing.then(std::time::Instant::now);
              // The proxy paces generated frames against the display.
              let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
@@ -555,7 +574,7 @@ index 8b06c25..b61b653 100644
              let kind = if generated { "proxy" } else { "real" };
              let presented =
                  self.after_present(p, frame, started, status, generated, kind, &mut showing);
-@@ -10453,12 +10489,43 @@ impl Host {
+@@ -10453,12 +10476,92 @@ impl Host {
                  "gen",
              );
          }
@@ -577,14 +596,63 @@ index 8b06c25..b61b653 100644
 +                if !VR_DIRECT.swap(true, Ordering::Relaxed) {
 +                    tracing::info!("vr: generated frames go to the headset too");
 +                }
++                crate::vr::let_go_kept_back();
++                crate::vr::note_generated(true);
 +                self.vr_show(
 +                    &generated,
 +                    read,
 +                    &made,
 +                    plane.as_ref().map(|(over, state)| (over, *state)),
 +                );
-+                *VR_REAL.lock().unwrap_or_else(|e| e.into_inner()) =
-+                    Some(VrReal(scene.clone(), read, made, plane));
++                // The real one is written into the headset's next image
++                // now as well (the generator's own copy of it, without the
++                // interface, as the headset's pass takes it), and that
++                // image is let go half a frame later by the session's own
++                // loop: nothing on this side comes by at that time (the
++                // title's submissions come in a burst before its present),
++                // and given then it was lost four times in five. The
++                // frames come this far apart: a running mean.
++                static PACE: std::sync::Mutex<Option<(std::time::Instant, f32)>> =
++                    std::sync::Mutex::new(None);
++                let now = std::time::Instant::now();
++                let half = {
++                    let mut pace = PACE.lock().unwrap_or_else(|e| e.into_inner());
++                    let pace_before = &pace.clone();
++                    let frame = match *pace {
++                        Some((last, mean)) => {
++                            let took = now.duration_since(last).as_secs_f32().min(0.2);
++                            mean + (took - mean) * 0.2
++                        }
++                        None => 0.033,
++                    };
++                    *pace = Some((now, frame));
++                    // Now and then, how far apart these presents come.
++                    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++                    static GAPS: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
++                    if let Some((last, _)) = *pace_before {
++                        let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
++                        gaps.push(now.duration_since(last).as_secs_f32() * 1000.0);
++                        if gaps.len() >= 60 {
++                            if SAID.fetch_add(1, Ordering::Relaxed) < 12 {
++                                tracing::info!(
++                                    ms = ?gaps.iter().map(|g| g.round() as u32).collect::<Vec<_>>(),
++                                    "vr: the last 60 gaps between generated frames given to the headset"
++                                );
++                            }
++                            gaps.clear();
++                        }
++                    }
++                    (frame * 0.5).clamp(0.006, 0.05)
++                };
++                crate::vr::note_generated(false);
++                crate::vr::hold_next_until(Some(now + std::time::Duration::from_secs_f32(half)));
++                self.vr_show(
++                    &scene,
++                    read,
++                    &made,
++                    plane.as_ref().map(|(over, state)| (over, *state)),
++                );
++                crate::vr::hold_next_until(None);
 +            }
              return Some(Some(false));
          }
@@ -599,7 +667,7 @@ index 8b06c25..b61b653 100644
          static ONCE: std::sync::Once = std::sync::Once::new();
          ONCE.call_once(|| {
              tracing::warn!(
-@@ -10492,9 +10559,19 @@ impl Host {
+@@ -10492,9 +10595,19 @@ impl Host {
              });
              return false;
          }
@@ -619,34 +687,27 @@ index 8b06c25..b61b653 100644
          crate::framegen::direct_presented(false, started.elapsed().as_micros() as u64);
          self.after_present(p, frame, Some(started), status, generated, "real", showing)
      }
-@@ -10536,6 +10613,9 @@ impl Host {
+@@ -10536,6 +10649,11 @@ impl Host {
                  D3D12_RESOURCE_STATE_COPY_DEST,
              )]);
              list.CopyResource(&back, &real);
-+            // For a mod menu drawn over the picture at the present, in VR
-+            // (as the plain path does): the picture as it is before that.
++            // As the plain path does: the headset's view in the window
++            // where that is asked for, then, for a mod menu drawn over the
++            // picture at the present, the picture as it is before that.
++            self.vr_mirror(copy, &back);
 +            self.vr_before_present(copy, &back);
              list.ResourceBarrier(&[transition(
                  &back,
                  D3D12_RESOURCE_STATE_COPY_DEST,
-@@ -10607,6 +10687,16 @@ impl Host {
+@@ -10607,6 +10725,7 @@ impl Host {
          self.present_real(p, frame, true, &mut showing);
          showing.end();
          crate::framegen::deferred_presented(trigger);
-+        // The headset's real picture, half a frame after its generated one.
-+        let real = VR_REAL.lock().unwrap_or_else(|e| e.into_inner()).take();
-+        if let Some(VrReal(scene, read, made, plane)) = real {
-+            self.vr_show(
-+                &scene,
-+                read,
-+                &made,
-+                plane.as_ref().map(|(over, state)| (over, *state)),
-+            );
-+        }
++
      }
  
      /// On the sender between submissions.
-@@ -10705,6 +10795,20 @@ impl Host {
+@@ -10705,6 +10824,20 @@ impl Host {
  
  /// A visible top-level window of this process: the one the title made, if
  /// it made one.
@@ -1431,10 +1492,10 @@ index 24bd125..ab0166b 100644
          }
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..fa7c412
+index 0000000..0d67d09
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1704 @@
+@@ -0,0 +1,1789 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -1478,7 +1539,7 @@ index 0000000..fa7c412
 +    float bright;       // the game's picture: its light multiplied by this (0: as it is)
 +    float contrast;     // and its contrast about the middle grey
 +    float sharp;        // and how much it is sharpened (0: not)
-+    float spare;
++    float spare;        // pad 3: the window was black under what was drawn over it
 +};
 +Texture2D<float4> frame : register(t0);
 +Texture2D<float> depth : register(t1);
@@ -1571,8 +1632,13 @@ index 0000000..fa7c412
 +        // made (a mod menu's overlay): the pixels that differ from the
 +        // picture as it was, which the second texture holds.
 +        float was = depth.SampleLevel(exact, uv, 0);
-+        float now = frame.SampleLevel(exact, uv, 0).r;
-+        float changed = step(0.012, abs(now - was));
++        float3 now = frame.SampleLevel(exact, uv, 0).rgb;
++        float changed = step(0.012, abs(now.r - was));
++        if (spare > 0.5) {
++            // Drawn over black: whatever is not black is the menu's own
++            // (its dark, half clear panel too), shown solid.
++            changed = step(0.004, max(now.r, max(now.g, now.b)));
++        }
 +        return float4(c.rgb * changed, changed);
 +    }
 +    if (pad > 1.5) {
@@ -1838,7 +1904,7 @@ index 0000000..fa7c412
 +            list.SetPipelineState(&pso);
 +            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 +            let table = views.GetGPUDescriptorHandleForHeapStart();
-+            for (n, (eye, left)) in [(-1.0f32, 0u32), (1.0, width)].into_iter().enumerate() {
++            for (n, (eye, left)) in eyes(width).into_iter().enumerate() {
 +                constants.eye = eye;
 +                list.SetGraphicsRootDescriptorTable(
 +                    1,
@@ -1923,6 +1989,7 @@ index 0000000..fa7c412
 +        let part = crate::vr::mod_menu_part();
 +        let constants = if was.is_some() {
 +            EyeConstants {
++                spare: f32::from(u8::from(OVER_BLACK.load(Ordering::Relaxed))),
 +                units: 1.0,
 +                to_view: [0.0, 0.0, 0.0],
 +                depth_scale: [part, crate::vr::MOD_MENU_HIGH],
@@ -2009,7 +2076,7 @@ index 0000000..fa7c412
 +                crate::vr::interface_distance(),
 +                width as f32 / height.max(1) as f32,
 +            );
-+            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
++            for (eye, left) in eyes(width) {
 +                let x = left as f32 + (width as f32 - w) * 0.5 + eye * apart * width as f32;
 +                let y = (height as f32 - h) * 0.5 + down * height as f32;
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -2038,7 +2105,7 @@ index 0000000..fa7c412
 +                // As wide as asked, as high as its own shape makes it.
 +                let w = width as f32 * size;
 +                let h = w * (high * height as f32) / (wide * width as f32).max(1.0);
-+                for (eye, at) in [(-1.0f32, 0u32), (1.0, width)] {
++                for (eye, at) in eyes(width) {
 +                    let x = at as f32 + (0.5 - to_left + eye * apart) * width as f32 - w * 0.5;
 +                    let y = (0.5 + down) * height as f32 - h * 0.5;
 +                    list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -2097,7 +2164,7 @@ index 0000000..fa7c412
 +            list.SetPipelineState(&pso);
 +            list.SetGraphicsRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
 +            list.SetGraphicsRoot32BitConstants(0, 16, (&raw const constants).cast(), 0);
-+            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
++            for (eye, left) in eyes(width) {
 +                let x = left as f32 + (across + eye * apart) * width as f32;
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
 +                    TopLeftX: x - size * 0.5,
@@ -2207,6 +2274,17 @@ index 0000000..fa7c412
 +    kept: [None, None],
 +});
 +
++/// The eyes a picture is drawn for (-1 the left, 1 the right), each with
++/// where its part of the headset's image begins: both, or with one flat
++/// picture (`VICTORY_VR_3D=0`) the whole image once, for no eye.
++fn eyes(width: u32) -> Vec<(f32, u32)> {
++    if crate::vr::depth_3d() {
++        vec![(-1.0, 0), (1.0, width)]
++    } else {
++        vec![(0.0, 0)]
++    }
++}
++
 +/// For a mod menu that draws over the window's picture when it is presented
 +/// (Menyoo, a proxy of the swap chain): the window's picture as the host
 +/// made it, and the swap chain's buffer once it was shown with whatever was
@@ -2217,7 +2295,12 @@ index 0000000..fa7c412
 +    format: DXGI_FORMAT,
 +    view: DXGI_FORMAT,
 +    shown: Option<ID3D12Resource>,
++    /// Zeros for the mod menu's part of the window (a buffer, its width,
++    /// height and row pitch), while one is open.
++    black: Option<(ID3D12Resource, u32, u32, u32)>,
 +}
++/// The window's picture was black under the mod menu when the layer was taken.
++static OVER_BLACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 +// SAFETY: free-threaded D3D12 resources, used by the presenting thread.
 +unsafe impl Send for Layer {}
 +static LAYER: Mutex<Option<Layer>> = Mutex::new(None);
@@ -2254,6 +2337,7 @@ index 0000000..fa7c412
 +                format: desc.Format,
 +                view,
 +                shown: None,
++                black: None,
 +            });
 +        }
 +        let Some(layer) = layer.as_mut() else {
@@ -2261,6 +2345,61 @@ index 0000000..fa7c412
 +        };
 +        // The buffer shown last is about to be drawn into again or let go.
 +        layer.shown = None;
++        // While a mod menu is open its part of the window is black under
++        // it: it is half clear, and what showed through it in the headset
++        // was that part of the window's flat picture, like a cut-out.
++        let over_black = crate::vr::mod_menu_is_open() && {
++            let wide = ((desc.Width as f32 * crate::vr::mod_menu_part()) as u32).clamp(16, desc.Width as u32);
++            let high = ((desc.Height as f32 * crate::vr::MOD_MENU_HIGH) as u32).clamp(16, desc.Height);
++            let bytes = if desc.Format.0 == 10 { 8 } else { 4 };
++            let pitch = (wide * bytes).next_multiple_of(256);
++            if layer.black.as_ref().is_none_or(|(_, w, h, _)| (*w, *h) != (wide, high)) {
++                layer.black = self
++                    .upload_buffer(u64::from(pitch) * u64::from(high))
++                    .map(|(buffer, at)| {
++                        // SAFETY: the buffer's own mapped memory, of that size.
++                        unsafe { at.write_bytes(0, pitch as usize * high as usize) };
++                        (buffer, wide, high, pitch)
++                    });
++            }
++            match &layer.black {
++                Some((buffer, wide, high, pitch)) => {
++                    copy.keep(buffer);
++                    // SAFETY: an open list of ours; the buffer holds a
++                    // picture of that size, the window's buffer is a copy
++                    // destination at least as large.
++                    unsafe {
++                        let from = D3D12_TEXTURE_COPY_LOCATION {
++                            pResource: std::mem::transmute_copy(buffer),
++                            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
++                                    Offset: 0,
++                                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
++                                        Format: desc.Format,
++                                        Width: *wide,
++                                        Height: *high,
++                                        Depth: 1,
++                                        RowPitch: *pitch,
++                                    },
++                                },
++                            },
++                        };
++                        let to = D3D12_TEXTURE_COPY_LOCATION {
++                            pResource: std::mem::transmute_copy(back),
++                            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
++                                SubresourceIndex: 0,
++                            },
++                        };
++                        copy.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++                    }
++                    true
++                }
++                None => false,
++            }
++        };
++        OVER_BLACK.store(over_black, Ordering::Relaxed);
 +        copy.keep(&layer.before);
 +        let readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 +        // SAFETY: an open list of ours and two textures it keeps.
@@ -2374,7 +2513,11 @@ index 0000000..fa7c412
 +        copy.keep(texture);
 +        copy.keep(&target.image);
 +        let state = D3D12_RESOURCE_STATES(state as i32);
-+        let recorded = if target.stereo {
++        // One flat picture for both eyes (`VICTORY_VR_3D=0`) goes through
++        // the same passes, drawn once over the whole image: the interface,
++        // the menus and the aim's mark are in it as they are for two eyes.
++        let through_passes = true;
++        let recorded = if through_passes {
 +            if stereo.is_none() && !*stereo_failed {
 +                match Stereo::new(self) {
 +                    Ok(made) => *stereo = Some(made),
@@ -2954,7 +3097,10 @@ index 0000000..fa7c412
 +        let input = crate::vr::depth_input();
 +        let by_eyes = crate::vr::mode() == crate::vr::Mode::Eyes;
 +        // The depth map of this frame's upscale, with what turns it into metres.
-+        let depth = input.as_ref().filter(|_| !by_eyes).and_then(|input| {
++        let depth = input
++            .as_ref()
++            .filter(|_| !by_eyes && crate::vr::depth_3d())
++            .and_then(|input| {
 +            // SAFETY: a live texture.
 +            let made = unsafe { input.depth.texture.GetDesc() };
 +            let format = depth_view(made.Format)?;
@@ -3636,10 +3782,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..543e303
+index 0000000..4660e7f
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1961 @@
+@@ -0,0 +1,2207 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -4104,13 +4250,27 @@ index 0000000..543e303
 +    setting("VICTORY_VR_MODMENU_PART", 0.32, 0.15..=1.0)
 +}
 +
++/// Whether a mod menu is open now, as what reads the controllers found
++/// ([`mod_menu_open`]): its part of the window is then black under it, so
++/// its picture is its own and not the window's seen through it.
++static MOD_MENU_OPEN: AtomicBool = AtomicBool::new(false);
++
++/// Says whether a mod menu is open.
++pub fn mod_menu_open(open: bool) {
++    MOD_MENU_OPEN.store(open, Ordering::Relaxed);
++}
++
++pub(crate) fn mod_menu_is_open() -> bool {
++    MOD_MENU_OPEN.load(Ordering::Relaxed)
++}
++
 +/// The part of the window's height, from its top, shown with it.
 +pub(crate) const MOD_MENU_HIGH: f32 = 0.8;
 +
 +/// How large a mod menu is in the headset, as a multiple of a menu of the
-+/// title's (`VICTORY_VR_MODMENU_SIZE`, default 1.9).
++/// title's (`VICTORY_VR_MODMENU_SIZE`, default 1.5).
 +pub(crate) fn mod_menu_size() -> f32 {
-+    setting("VICTORY_VR_MODMENU_SIZE", 1.9, 0.5..=3.0)
++    setting("VICTORY_VR_MODMENU_SIZE", 1.5, 0.5..=3.0)
 +}
 +
 +pub(crate) fn map_zone() -> Option<([f32; 4], [f32; 3])> {
@@ -4454,6 +4614,134 @@ index 0000000..543e303
 +    /// the head's whole orientation.
 +    flying: Option<(u64, Option<Pose>, Option<bool>, bool)>,
 +    failed: bool,
++    /// The swap chain's own calls, once it is made (for [`pump`]).
++    pump: Option<Pump>,
++    /// The image taken or flying; the one let go last; the one let go last
++    /// when the session's frame last ended (the runtime shows that one
++    /// now); an acquired image held back because it is that one.
++    index: u32,
++    let_go_last: Option<u32>,
++    shown: Option<u32>,
++    held: Option<u32>,
++    /// Images let go since the session's loop last looked: each one's head
++    /// pose, eye and whether drawn with the head's whole orientation.
++    let_go: Vec<(Option<Pose>, Option<bool>, bool)>,
++    /// Acquired and released since the loop last looked.
++    counts: (u32, u32),
++    /// The flying image is not let go before this.
++    not_before: Option<Instant>,
++}
++
++/// Kept-back images let go: microseconds after their time in all, the most,
++/// and how many; then the longest gap between two turns of the session's
++/// loop, in microseconds.
++static LATE: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
++
++/// The longest, in microseconds, that the session's loop spent in the wait
++/// for its frame, from its beginning to the images, in the images, and in
++/// its end.
++static PARTS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
++
++/// Images held back because the runtime showed them, since the last log.
++static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// What lets an image of the swap chain go and takes the next.
++#[derive(Clone, Copy)]
++struct Pump {
++    swapchain: xr::Handle,
++    acquire: unsafe extern "system" fn(xr::Handle, *const xr::Bare, *mut u32) -> xr::XrResult,
++    wait: unsafe extern "system" fn(xr::Handle, *const xr::SwapchainImageWaitInfo) -> xr::XrResult,
++    release: unsafe extern "system" fn(xr::Handle, *const xr::Bare) -> xr::XrResult,
++}
++// SAFETY: a handle and the loader's functions; the calls are made under FLOW's lock.
++unsafe impl Send for Pump {}
++
++/// Lets the flying image go and acquires the next, under `flow`'s lock: in
++/// the session's loop, and where a frame's copy was just sent (so the next
++/// frame, a generated one or a real one half a frame on, finds an image
++/// without waiting for the loop's turn: once in a headset's frame is too
++/// seldom for two pictures to a game's frame).
++///
++/// An image is let go as soon as its copy has been sent to the card
++/// (only with `VICTORY_VR_IMAGE_EARLY=1`; else once the copy has run: let go early the headset's picture flickered): the runtime
++/// waits for the card itself before it shows a frame's images. The image
++/// the runtime shows now (let go last when the session's frame last ended)
++/// is not written into: acquired, it is held back until another is shown.
++fn pump(flow: &mut Flow) {
++    let Some(pump) = flow.pump else {
++        return;
++    };
++    let early = setting("VICTORY_VR_IMAGE_EARLY", 0.0, 0.0..=1.0) >= 0.5;
++    if let Some((number, anchor, eye, whole)) = flow.flying
++        && (number == 0 || early || crate::host::vr_finished() >= number)
++        && flow.not_before.is_none_or(|at| Instant::now() >= at)
++    {
++        // How long after its time a kept-back image was let go (the loop's
++        // turns are that far apart, or it was held up).
++        if let Some(at) = flow.not_before.take() {
++            let late = at.elapsed().as_micros() as u32;
++            LATE[0].fetch_add(late, Ordering::Relaxed);
++            LATE[1].fetch_max(late, Ordering::Relaxed);
++            LATE[2].fetch_add(1, Ordering::Relaxed);
++        }
++        // SAFETY: the image acquired and waited for; its copy was sent.
++        let result = unsafe {
++            (pump.release)(
++                pump.swapchain,
++                &xr::Bare::new(xr::TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO),
++            )
++        };
++        if result < xr::SUCCESS {
++            tracing::warn!(result, "vr: xrReleaseSwapchainImage failed");
++        }
++        flow.flying = None;
++        flow.let_go_last = Some(flow.index);
++        flow.let_go.push((anchor, eye, whole));
++        flow.counts.1 += 1;
++    }
++    if flow.ready.is_none() && flow.held.is_none() && !flow.taken && flow.flying.is_none() {
++        let mut index = 0;
++        // SAFETY: no image of this swap chain is held.
++        let acquired = unsafe {
++            (pump.acquire)(
++                pump.swapchain,
++                &xr::Bare::new(xr::TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO),
++                &mut index,
++            )
++        };
++        if acquired < xr::SUCCESS {
++            return;
++        }
++        let wait = xr::SwapchainImageWaitInfo {
++            ty: xr::TYPE_SWAPCHAIN_IMAGE_WAIT_INFO,
++            next: std::ptr::null(),
++            timeout: xr::INFINITE_DURATION,
++        };
++        // SAFETY: the image just acquired.
++        let waited = unsafe { (pump.wait)(pump.swapchain, &wait) };
++        if waited < xr::SUCCESS || index as usize >= flow.images.len() {
++            tracing::warn!(waited, index, "vr: xrWaitSwapchainImage failed");
++            return;
++        }
++        if flow.shown == Some(index) {
++            flow.held = Some(index);
++            HELD.fetch_add(1, Ordering::Relaxed);
++        } else {
++            flow.ready = Some(index);
++        }
++        flow.counts.0 += 1;
++        // The first images acquired, for the order the runtime gives them in.
++        static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        if (200..224).contains(&SAID.fetch_add(1, Ordering::Relaxed)) {
++            tracing::info!(
++                index,
++                let_go_last = ?flow.let_go_last,
++                shown = ?flow.shown,
++                held = flow.held.is_some(),
++                "vr: an image of the headset's is acquired"
++            );
++        }
++    }
 +}
 +
 +static FLOW: Mutex<Flow> = Mutex::new(Flow {
@@ -4466,6 +4754,14 @@ index 0000000..543e303
 +    taken: false,
 +    flying: None,
 +    failed: false,
++    pump: None,
++    index: 0,
++    let_go_last: None,
++    shown: None,
++    held: None,
++    let_go: Vec::new(),
++    counts: (0, 0),
++    not_before: None,
 +});
 +
 +/// Starts the session thread on the host's device, once.
@@ -4516,6 +4812,43 @@ index 0000000..543e303
 +/// The session's image for a presented frame of this size and format, to
 +/// copy the frame into; `None` when there is none to give right now. A
 +/// caller that gets one calls [`image_flown`] after.
++/// Until when the image the next frame is copied into is kept back before
++/// it is let go (a real frame, shown half a frame after the generated one
++/// that was written just before it).
++static HOLD_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
++
++/// Says until when the next frame's image is to be kept back (`None`: not).
++pub(crate) fn hold_next_until(at: Option<Instant>) {
++    *locked(&HOLD_NEXT) = at;
++}
++
++/// A kept-back image is let go now: the next frame has come before its
++/// time was up (the title's frames come unevenly, 13 and 40 ms apart), and
++/// needs the image after it.
++pub(crate) fn let_go_kept_back() {
++    let mut flow = locked(&FLOW);
++    if flow.not_before.take().is_some() {
++        pump(&mut flow);
++    }
++}
++
++/// Whether an image of the headset's is there for a frame now.
++pub(crate) fn image_ready() -> bool {
++    FLOW.try_lock()
++        .is_ok_and(|flow| flow.ready.is_some() && !flow.taken && !flow.failed)
++}
++
++/// With frame generation: generated and real frames that had an image of the
++/// headset's to go into, and that had none (in that order, each kind).
++static GENERATED_REAL: [std::sync::atomic::AtomicU32; 4] =
++    [const { std::sync::atomic::AtomicU32::new(0) }; 4];
++
++/// A generated (or real) frame is about to be given to the headset.
++pub(crate) fn note_generated(generated: bool) {
++    let with = usize::from(!image_ready());
++    GENERATED_REAL[usize::from(!generated) * 2 + with].fetch_add(1, Ordering::Relaxed);
++}
++
 +pub(crate) fn take_image(width: u32, height: u32, format: i32) -> Option<Target> {
 +    let image = take_image_now(width, height, format);
 +    let count = if image.is_some() { &COPIED } else { &NO_IMAGE };
@@ -4548,6 +4881,7 @@ index 0000000..543e303
 +        return None;
 +    }
 +    let index = flow.ready.take()?;
++    flow.index = index;
 +    flow.taken = true;
 +    Some(Target {
 +        image: flow.images[index as usize].0.clone(),
@@ -4565,6 +4899,11 @@ index 0000000..543e303
 +    let mut flow = locked(&FLOW);
 +    flow.taken = false;
 +    flow.flying = Some((number, anchor, *locked(&FRAME_EYE), full_view()));
++    flow.not_before = locked(&HOLD_NEXT).take().filter(|_| number != 0);
++    // The next image at once, where images are let go when their copy is sent.
++    if setting("VICTORY_VR_IMAGE_EARLY", 0.0, 0.0..=1.0) >= 0.5 {
++        pump(&mut flow);
++    }
 +}
 +
 +/// The swap chain format to copy a presented frame of `format` into: of the
@@ -5005,6 +5344,9 @@ index 0000000..543e303
 +            predicted_display_period: 0,
 +            should_render: 0,
 +        };
++        // (The longest each part of a turn took, for the log: where the
++        // loop is held up when its turns come unevenly.)
++        let began = Instant::now();
 +        // SAFETY: a running session; the call paces this thread to the display.
 +        check(
 +            unsafe {
@@ -5016,6 +5358,8 @@ index 0000000..543e303
 +            },
 +            "xrWaitFrame",
 +        )?;
++        PARTS[0].fetch_max(began.elapsed().as_micros() as u32, Ordering::Relaxed);
++        let began = Instant::now();
 +        // SAFETY: after its wait.
 +        check(
 +            unsafe {
@@ -5054,7 +5398,10 @@ index 0000000..543e303
 +                }
 +            }
 +        }
++        PARTS[1].fetch_max(began.elapsed().as_micros() as u32, Ordering::Relaxed);
++        let began = Instant::now();
 +        self.images(head);
++        PARTS[2].fetch_max(began.elapsed().as_micros() as u32, Ordering::Relaxed);
 +        self.tally.frames += 1;
 +        self.tally.should_render += u32::from(state.should_render != 0);
 +        self.tally.head += u32::from(head.is_some());
@@ -5109,10 +5456,17 @@ index 0000000..543e303
 +        };
 +        self.tally.shown += u32::from(!quads.is_empty());
 +        // SAFETY: `quads` and `layers` live through the call.
++        let began = Instant::now();
 +        let ended = check(
 +            unsafe { (self.api.end_frame)(self.session, &end) },
 +            "xrEndFrame",
 +        );
++        PARTS[3].fetch_max(began.elapsed().as_micros() as u32, Ordering::Relaxed);
++        // The image let go last is the one the runtime shows from here on.
++        {
++            let mut flow = locked(&FLOW);
++            flow.shown = flow.let_go_last;
++        }
 +        let since = *self.tally.since.get_or_insert_with(Instant::now);
 +        if since.elapsed() >= Duration::from_secs(2) {
 +            tracing::info!(
@@ -5123,6 +5477,28 @@ index 0000000..543e303
 +                images_acquired = self.tally.acquired,
 +                images_released = self.tally.released,
 +                presents_copied = COPIED.swap(0, Ordering::Relaxed),
++                kept_back_let_go_late_ms_mean_most_count = ?{
++                    let (all, most, count) = (
++                        LATE[0].swap(0, Ordering::Relaxed),
++                        LATE[1].swap(0, Ordering::Relaxed),
++                        LATE[2].swap(0, Ordering::Relaxed),
++                    );
++                    (all as f32 / count.max(1) as f32 / 1000.0, most as f32 / 1000.0, count)
++                },
++                loop_longest_gap_ms = LATE[3].swap(0, Ordering::Relaxed) as f32 / 1000.0,
++                images_held_back_as_shown = HELD.swap(0, Ordering::Relaxed),
++                longest_ms_wait_begin_images_end = ?[
++                    PARTS[0].swap(0, Ordering::Relaxed) as f32 / 1000.0,
++                    PARTS[1].swap(0, Ordering::Relaxed) as f32 / 1000.0,
++                    PARTS[2].swap(0, Ordering::Relaxed) as f32 / 1000.0,
++                    PARTS[3].swap(0, Ordering::Relaxed) as f32 / 1000.0,
++                ],
++                generated_with_without_image_real_with_without = ?[
++                    GENERATED_REAL[0].swap(0, Ordering::Relaxed),
++                    GENERATED_REAL[1].swap(0, Ordering::Relaxed),
++                    GENERATED_REAL[2].swap(0, Ordering::Relaxed),
++                    GENERATED_REAL[3].swap(0, Ordering::Relaxed),
++                ],
 +                presents_without_image = NO_IMAGE.swap(0, Ordering::Relaxed),
 +                camera_steered = LOOKS.swap(0, Ordering::Relaxed),
 +                frames_left_right_neither = ?[
@@ -5356,21 +5732,64 @@ index 0000000..543e303
 +        let Some(swapchain) = self.swapchain else {
 +            return;
 +        };
-+        if let Some((number, anchor, eye, whole)) = flow.flying
-+            && (number == 0 || crate::host::vr_finished() >= number)
 +        {
-+            // SAFETY: the image this thread acquired; its copy has run.
-+            let result = unsafe {
-+                (self.api.release_swapchain_image)(
-+                    swapchain,
-+                    &xr::Bare::new(xr::TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO),
-+                )
-+            };
-+            if result < xr::SUCCESS {
-+                tracing::warn!(result, "vr: xrReleaseSwapchainImage failed");
++            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
++            let mut last = locked(&LAST);
++            if let Some(at) = *last {
++                LATE[3].fetch_max(at.elapsed().as_micros() as u32, Ordering::Relaxed);
 +            }
-+            flow.flying = None;
-+            self.tally.released += 1;
++            *last = Some(Instant::now());
++        }
++        if flow.pump.is_none() {
++            flow.pump = Some(Pump {
++                swapchain,
++                acquire: self.api.acquire_swapchain_image,
++                wait: self.api.wait_swapchain_image,
++                release: self.api.release_swapchain_image,
++            });
++            // An image kept back until a time (a real frame, half a frame
++            // after its generated one) is let go at that time by a thread
++            // of its own: this loop's turns are 17 ms apart and are held
++            // up for longer at times, and the next frame found no image.
++            static TIMER: std::sync::Once = std::sync::Once::new();
++            TIMER.call_once(|| {
++                let spawned = std::thread::Builder::new()
++                    .name("victory-vr-images".into())
++                    .spawn(|| {
++                        loop {
++                            let due = locked(&FLOW).not_before;
++                            match due {
++                                Some(at) => {
++                                    let now = Instant::now();
++                                    if at > now {
++                                        std::thread::sleep((at - now).min(Duration::from_millis(4)));
++                                    }
++                                    if Instant::now() >= at {
++                                        let mut flow = locked(&FLOW);
++                                        if flow.not_before == Some(at) {
++                                            pump(&mut flow);
++                                        }
++                                    }
++                                }
++                                None => std::thread::sleep(Duration::from_millis(2)),
++                            }
++                        }
++                    });
++                if let Err(e) = spawned {
++                    tracing::warn!(error = %e, "vr: no thread to let kept-back images go; the session's loop does it");
++                }
++            });
++        }
++        // An image held back because the runtime showed it: free once it
++        // shows another.
++        if flow.held.is_some() && flow.held != flow.shown {
++            flow.ready = flow.held.take();
++        }
++        pump(&mut flow);
++        let (acquired, released) = std::mem::take(&mut flow.counts);
++        self.tally.acquired += acquired;
++        self.tally.released += released;
++        for (anchor, eye, whole) in std::mem::take(&mut flow.let_go) {
 +            // The screen goes where the head looked for this frame; with the
 +            // camera not steered (menus, cutscenes) it stays where it was.
 +            if let Some(pose) = anchor.or(if self.screens[0].is_none() {
@@ -5386,33 +5805,6 @@ index 0000000..543e303
 +                    None => self.screens = [screen, screen],
 +                }
 +            }
-+        }
-+        if flow.ready.is_none() && !flow.taken && flow.flying.is_none() {
-+            let mut index = 0;
-+            // SAFETY: no image of this swap chain is held.
-+            let acquired = unsafe {
-+                (self.api.acquire_swapchain_image)(
-+                    swapchain,
-+                    &xr::Bare::new(xr::TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO),
-+                    &mut index,
-+                )
-+            };
-+            if acquired < xr::SUCCESS {
-+                return;
-+            }
-+            let wait = xr::SwapchainImageWaitInfo {
-+                ty: xr::TYPE_SWAPCHAIN_IMAGE_WAIT_INFO,
-+                next: std::ptr::null(),
-+                timeout: xr::INFINITE_DURATION,
-+            };
-+            // SAFETY: the image just acquired.
-+            let waited = unsafe { (self.api.wait_swapchain_image)(swapchain, &wait) };
-+            if waited < xr::SUCCESS || index as usize >= flow.images.len() {
-+                tracing::warn!(waited, index, "vr: xrWaitSwapchainImage failed");
-+                return;
-+            }
-+            flow.ready = Some(index);
-+            self.tally.acquired += 1;
 +        }
 +    }
 +
@@ -6117,7 +6509,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..b7baede 100644
+index fb24983..0e909d4 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -6146,7 +6538,7 @@ index fb24983..b7baede 100644
      });
      if history
          .front()
-@@ -2071,6 +2069,12 @@ pub(crate) fn module() -> HleModule {
+@@ -2071,6 +2069,13 @@ pub(crate) fn module() -> HleModule {
      }
  }
  
@@ -6154,12 +6546,13 @@ index fb24983..b7baede 100644
 +#[cfg(windows)]
 +pub(crate) fn hook_xinput_for_vr() {
 +    host::hook_xinput_for_vr();
++    host::hook_foreground_for_vr();
 +}
 +
  /// Host input: XInput pads, the keyboard while our process has focus.
  #[cfg(windows)]
  mod host {
-@@ -2148,16 +2152,18 @@ mod host {
+@@ -2148,16 +2153,18 @@ mod host {
          STARTED.call_once(|| {
              let _ = std::thread::Builder::new()
                  .name("victory-xinput-probe".into())
@@ -6188,7 +6581,36 @@ index fb24983..b7baede 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,403 @@ mod host {
+@@ -2239,6 +2246,15 @@ mod host {
+         /// An XInput pad in this slot, or `None` while XInput leaves the
+         /// slot empty (empty slots are re-probed off the poll thread at 1 Hz).
+         fn xinput(&mut self, slot: usize) -> Option<PadState> {
++            // With the headset's controllers there the first pad is read
++            // through XInput on every call (they are in its state there,
++            // `xinput_get_state_with_vr`): what stands between the title
++            // and XInput (a mod menu) then sees them as often as a real
++            // pad, not once a second as an empty slot is looked at.
++            let with_vr = slot == 0 && vr_pad().is_some();
++            if with_vr {
++                XINPUT_CONNECTED[0].store(true, Ordering::Release);
++            }
+             if !XINPUT_CONNECTED[slot].load(Ordering::Acquire) {
+                 #[cfg(feature = "diagnostics")]
+                 if slot == 0 && std::env::var_os("VICTORY_KEYS").is_some() {
+@@ -2256,7 +2272,11 @@ mod host {
+             }
+             let mut state = XINPUT_STATE::default();
+             // SAFETY: room for the state.
+-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
++            let result = unsafe { XInputGetState(slot as u32, &mut state) };
++            if slot == 0 && with_vr {
++                mod_menu_probe(result, &mut state);
++            }
++            if result != 0 {
+                 XINPUT_CONNECTED[slot].store(false, Ordering::Release);
+                 // A scripted run with no pad gets a host pad in slot 0: the
+                 // title's account screen does not take the stand-in's A.
+@@ -2301,8 +2321,737 @@ mod host {
          }
      }
  
@@ -6259,7 +6681,7 @@ index fb24983..b7baede 100644
 +            let hold = within(12_000, 15_500);
 +            let down = within(18_000, 18_200) || within(19_000, 19_200) || within(20_000, 20_200);
 +            victory_gpu::vr::Pad {
-+                a: hold || within(22_000, 22_200),
++                a: hold || within(22_000, 22_500),
 +                x: hold,
 +                left_stick: [0.0, if down { -1.0 } else { 0.0 }],
 +                ..Default::default()
@@ -6316,8 +6738,7 @@ index fb24983..b7baede 100644
 +        // from the body by accident; the VR settings menu has those.)
 +        let armed = crate::vrguns::armed();
 +        // With or without a weapon: A and X held together for three seconds
-+        // are the mod menu's shortcut (its keyboard key, F7,
-+        // held for a moment; both sticks pressed in are the streaming
++        // are the mod menu's shortcut (its keyboard key, F7; both sticks pressed in are the streaming
 +        // runtime's own shortcut). While both are held neither is passed
 +        // on. The right stick pressed in and held makes the left stick the
 +        // D-pad (to move through that menu: A selects, B goes back; with no
@@ -6329,58 +6750,177 @@ index fb24983..b7baede 100644
 +            Option<(std::time::Instant, bool)>,
 +            Option<std::time::Instant>,
 +        )> = std::sync::Mutex::new((None, None));
-+        let both = vr.a && vr.x;
++        // Both down, or both down a moment ago: a thumb that lets a button
++        // up for an instant does not begin the three seconds again.
++        static BOTH_LAST: std::sync::Mutex<Option<std::time::Instant>> =
++            std::sync::Mutex::new(None);
++        let both = {
++            let mut last = BOTH_LAST.lock().unwrap_or_else(|e| e.into_inner());
++            if vr.a && vr.x {
++                *last = Some(std::time::Instant::now());
++            }
++            last.is_some_and(|at| at.elapsed().as_millis() < 200)
++        };
++        // How long the two are held for the shortcut (three seconds were
++        // asked for; in the headset most holds were let go at about two).
++        const HOLD_MS: u128 = 1000;
 +        let chord = {
 +            let now = std::time::Instant::now();
 +            let mut held = BOTH_HELD.lock().unwrap_or_else(|e| e.into_inner());
 +            match (both, held.0) {
 +                (true, None) => held.0 = Some((now, false)),
-+                (true, Some((since, false))) if since.elapsed().as_millis() >= 3000 => {
++                (true, Some((since, false))) if since.elapsed().as_millis() >= HOLD_MS => {
 +                    held.0 = Some((since, true));
-+                    held.1 = Some(now + std::time::Duration::from_millis(150));
-+                    let works = !MOD_MENU.fetch_xor(true, Ordering::Relaxed);
-+                    tracing::info!(
-+                        controllers_work_the_mod_menu = works,
-+                        "vr: A and X were held: the mod menu's shortcut is pressed"
-+                    );
++                    // A stays out of the menu until it has been let go.
++                    A_AFTER_SHORTCUT.store(true, Ordering::Relaxed);
++                    if PROBE_TELLS.load(Ordering::Relaxed) || MOD_MENU_OPEN.load(Ordering::Relaxed) {
++                        // Known to be open or closed: the shortcut only
++                        // opens it (B at its first page closes it), so
++                        // holding on, or again, does not shut it.
++                        let open = MOD_MENU_OPEN.load(Ordering::Relaxed);
++                        if !open {
++                            held.1 = Some(now);
++                        }
++                        tracing::info!(
++                            already_open = open,
++                            "vr: A and X were held: the mod menu is opened"
++                        );
++                    } else {
++                        held.1 = Some(now);
++                        MOD_MENU.fetch_xor(true, Ordering::Relaxed);
++                        tracing::info!(
++                            "vr: A and X were held: the mod menu's key is pressed"
++                        );
++                    }
 +                }
-+                (false, Some(_)) => held.0 = None,
++                (false, Some((since, sent))) => {
++                    let lasted = since.elapsed().as_millis();
++                    if !sent && lasted >= 600 {
++                        tracing::info!(
++                            lasted_ms = lasted as u64,
++                            "vr: A and X were let go before the hold was long enough"
++                        );
++                    }
++                    held.0 = None;
++                }
 +                _ => {}
 +            }
-+            held.1.is_some_and(|until| now < until)
++            // Its key is held for a moment from then.
++            let since = held.1.map(|at| now.duration_since(at).as_millis());
++            (
++                since.is_some_and(|ms| ms < 700),
++                since.is_some_and(|ms| ms < 200),
++            )
 +        };
-+        key(KEY_OPEN, chord);
-+        // A trigger pulled gives the controllers back to the title (the mod
-+        // menu may have been closed from inside it).
-+        if (vr.left_trigger > 0.5 || vr.right_trigger > 0.5)
++        // Whether the mod menu is open: known from what it lets through of
++        // the pad (`mod_menu_probe`) once that has been seen to tell;
++        // until then from the shortcut alone, and a trigger pulled gives
++        // the controllers back to the title (the menu may have been closed
++        // from inside it).
++        let probed = PROBE_TELLS.load(Ordering::Relaxed);
++        if probed {
++            MOD_MENU.store(false, Ordering::Relaxed);
++        } else if (vr.left_trigger > 0.5 || vr.right_trigger > 0.5)
 +            && MOD_MENU.swap(false, Ordering::Relaxed)
 +        {
 +            tracing::info!("vr: a trigger was pulled: the controllers are the title's again");
 +        }
-+        // While they work the mod menu (or the right stick is held pressed
-+        // in, for a mod menu opened some other way): the left stick moves
-+        // through it, A selects, B goes back.
-+        let in_mod_menu = MOD_MENU.load(Ordering::Relaxed) || vr.right_stick_click;
-+        let stick = if vr.left_stick[0].abs() > vr.right_stick[0].abs()
-+            || vr.left_stick[1].abs() > vr.right_stick[1].abs()
++        let in_mod_menu = MOD_MENU_OPEN.load(Ordering::Relaxed) || MOD_MENU.load(Ordering::Relaxed);
++        victory_gpu::vr::mod_menu_open(in_mod_menu);
++        if IN_MOD_MENU.swap(in_mod_menu, Ordering::Relaxed) != in_mod_menu {
++            tracing::info!(
++                in_mod_menu,
++                "vr: the controllers work the mod menu (true) or the title (false)"
++            );
++        }
++        // Its keyboard key opens and closes it (F7, Menyoo's default; its
++        // pad chord is the player's own to set there).
++        key(KEY_OPEN, chord.1);
++        // While it is open either stick is its D-pad, A selects and B goes
++        // back. A and X pressed together are the shortcut, not a choice in
++        // the menu: each counts only once it has been down a moment alone.
++        let stick = if vr.left_stick[0].abs().max(vr.left_stick[1].abs())
++            >= vr.right_stick[0].abs().max(vr.right_stick[1].abs())
 +        {
 +            vr.left_stick
-+        } else if MOD_MENU.load(Ordering::Relaxed) {
-+            vr.right_stick
 +        } else {
-+            vr.left_stick
++            vr.right_stick
 +        };
-+        key(KEY_UP, in_mod_menu && stick[1] > 0.6);
-+        key(KEY_DOWN, in_mod_menu && stick[1] < -0.6);
-+        key(KEY_LEFT, in_mod_menu && stick[0] < -0.6);
-+        key(KEY_RIGHT, in_mod_menu && stick[0] > 0.6);
-+        key(KEY_SELECT, in_mod_menu && vr.a && !both);
-+        key(KEY_BACK, in_mod_menu && vr.b);
-+        if in_mod_menu {
-+            return Some(PadState::default());
++        // A press of A alone: since when, and whether X was down with
++        // it (then it is the shortcut's); and until when a short press
++        // counts once it is let go. A tap is over before it could be told
++        // from the shortcut's beginning, so it counts when A is let go; A
++        // held a quarter of a second alone counts from then.
++        static A_PRESS: std::sync::Mutex<(
++            Option<(std::time::Instant, bool)>,
++            Option<std::time::Instant>,
++        )> = std::sync::Mutex::new((None, None));
++        let a_alone = {
++            let now = std::time::Instant::now();
++            let mut press = A_PRESS.lock().unwrap_or_else(|e| e.into_inner());
++            let with_x = vr.x || both || A_AFTER_SHORTCUT.load(Ordering::Relaxed);
++            let mut held = false;
++            match (vr.a, press.0) {
++                (true, None) => press.0 = Some((now, with_x)),
++                (true, Some((since, spoiled))) => {
++                    let spoiled = spoiled || with_x;
++                    press.0 = Some((since, spoiled));
++                    held = !spoiled && since.elapsed().as_millis() >= 250;
++                }
++                (false, Some((since, spoiled))) => {
++                    if !spoiled && since.elapsed().as_millis() < 250 {
++                        press.1 = Some(now + std::time::Duration::from_millis(120));
++                    }
++                    press.0 = None;
++                }
++                (false, None) => {}
++            }
++            held || press.1.is_some_and(|until| now < until)
++        };
++        if !vr.a {
++            A_AFTER_SHORTCUT.store(false, Ordering::Relaxed);
 +        }
++        // As a pad's buttons where XInput's own function has the
++        // controllers (the mod menu reads that), else as its keys
++        // (`VICTORY_VR_MODMENU_KEYS=1`: its keys in any case).
++        static KEYS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("VICTORY_VR_MODMENU_KEYS").is_some_and(|v| v == "1")
++        });
++        let as_keys = in_mod_menu && (*KEYS || !XINPUT_REAL.load(Ordering::Relaxed));
++        key(KEY_UP, as_keys && stick[1] > 0.6);
++        key(KEY_DOWN, as_keys && stick[1] < -0.6);
++        key(KEY_LEFT, as_keys && stick[0] < -0.6);
++        key(KEY_RIGHT, as_keys && stick[0] > 0.6);
++        key(KEY_SELECT, as_keys && a_alone);
++        key(KEY_BACK, as_keys && vr.b);
++        if in_mod_menu {
++            if as_keys {
++                return Some(PadState::default());
++            }
++            let buttons = [
++                (stick[1] < -0.6, DOWN),
++                (stick[1] > 0.6, UP),
++                (stick[0] < -0.6, LEFT),
++                (stick[0] > 0.6, RIGHT),
++                (a_alone, A),
++                (vr.b, B),
++                (vr.y, Y),
++                (vr.left_grip > 0.5, LEFT_SHOULDER),
++                (vr.right_grip > 0.5, RIGHT_SHOULDER),
++            ];
++            return Some(PadState {
++                buttons: buttons
++                    .iter()
++                    .filter(|(down, _)| *down)
++                    .fold(0, |all, (_, bit)| all | bit),
++                ..PadState::default()
++            });
++        }
++        // The right stick pressed in and held makes the left stick the
++        // D-pad for the title (the controllers have none); so does the
++        // right grip with no weapon in the hand.
 +        let grip_pad = vr.right_grip > 0.5 && !armed;
-+        let dpad = grip_pad;
++        let dpad = grip_pad || vr.right_stick_click;
 +        let buttons = [
 +            (vr.a && !dpad && !both, A),
 +            (vr.b && !dpad, B),
@@ -6426,9 +6966,7 @@ index fb24983..b7baede 100644
 +        })
 +    }
 +
-+    /// The mod menu's keyboard keys (Menyoo's defaults): its pad chord
-+    /// differs between its versions and buttons given it through XInput did
-+    /// not move it, its keys do.
++    /// The mod menu's keyboard keys (Menyoo's defaults).
 +    const KEY_OPEN: u8 = 0x76; // F7
 +    const KEY_UP: u8 = 0x68; // numpad 8
 +    const KEY_DOWN: u8 = 0x62; // numpad 2
@@ -6437,12 +6975,15 @@ index fb24983..b7baede 100644
 +    const KEY_SELECT: u8 = 0x65; // numpad 5
 +    const KEY_BACK: u8 = 0x60; // numpad 0
 +
++    #[link(name = "user32")]
++    unsafe extern "system" {
++        fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
++        fn EnumWindows(visit: extern "system" fn(isize, isize) -> i32, with: isize) -> i32;
++        fn IsWindowVisible(window: isize) -> i32;
++    }
++
 +    /// Holds or lets go a key as the keyboard would, once for each change.
 +    fn key(vk: u8, down: bool) {
-+        #[link(name = "user32")]
-+        unsafe extern "system" {
-+            fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
-+        }
 +        static HELD: [std::sync::atomic::AtomicBool; 256] =
 +            [const { std::sync::atomic::AtomicBool::new(false) }; 256];
 +        if HELD[usize::from(vk)].swap(down, Ordering::Relaxed) != down {
@@ -6454,10 +6995,202 @@ index fb24983..b7baede 100644
 +        }
 +    }
 +
-+    /// The controllers work the mod menu (their sticks and buttons are its
++    static FOREGROUND_ORIGINAL: std::sync::atomic::AtomicUsize =
++        std::sync::atomic::AtomicUsize::new(0);
++    /// The title's window, once it is there.
++    static OUR_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
++
++    /// `GetForegroundWindow` for everything in this process while VR is on:
++    /// the title's own window when another program's is in front. The
++    /// player is in the headset and clicks no window; what listens to keys
++    /// and pads only for the window in front (a mod menu) would hear
++    /// nothing.
++    unsafe extern "system" fn foreground_in_vr() -> isize {
++        let original = FOREGROUND_ORIGINAL.load(Ordering::Relaxed);
++        if original == 0 {
++            return 0;
++        }
++        // SAFETY: the trampoline to the function this one stands in for.
++        let original: unsafe extern "system" fn() -> isize =
++            unsafe { std::mem::transmute(original) };
++        // SAFETY: as the caller called it.
++        let front = unsafe { original() };
++        let mut process = 0u32;
++        // SAFETY: a window handle or null; an out value.
++        unsafe { GetWindowThreadProcessId(front as HWND, &mut process) };
++        // SAFETY: plain query.
++        if process == unsafe { GetCurrentProcessId() } {
++            return front;
++        }
++        let mut ours = OUR_WINDOW.load(Ordering::Relaxed);
++        if ours == 0 {
++            extern "system" fn visit(window: isize, found: isize) -> i32 {
++                let mut process = 0u32;
++                // SAFETY: a window from the enumeration; `found` is ours.
++                unsafe {
++                    GetWindowThreadProcessId(window as HWND, &mut process);
++                    if process == GetCurrentProcessId() && IsWindowVisible(window) != 0 {
++                        *(found as *mut isize) = window;
++                        return 0;
++                    }
++                }
++                1
++            }
++            // SAFETY: the visitor writes the one value it is given.
++            unsafe { EnumWindows(visit, (&raw mut ours) as isize) };
++            if ours != 0 {
++                OUR_WINDOW.store(ours, Ordering::Relaxed);
++                tracing::info!(
++                    "vr: the title's window is said to be in front to everything in this process"
++                );
++            }
++        }
++        if ours != 0 { ours } else { front }
++    }
++
++    /// Places [`foreground_in_vr`] (`VICTORY_VR=1`), when the function begins
++    /// the way Wine's do.
++    pub(crate) fn hook_foreground_for_vr() {
++        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
++        const HOT_PATCH: [u8; 8] = [0x48, 0x8d, 0xa4, 0x24, 0x00, 0x00, 0x00, 0x00];
++        // SAFETY: NUL-terminated names; the library stays loaded.
++        let function = unsafe {
++            let library = LoadLibraryA(c"user32.dll".as_ptr().cast());
++            if library.is_null() {
++                return;
++            }
++            GetProcAddress(library, c"GetForegroundWindow".as_ptr().cast())
++        };
++        let Some(function) = function else {
++            return;
++        };
++        let at = function as usize;
++        // SAFETY: the first bytes of a function in a loaded library.
++        let found = unsafe { std::slice::from_raw_parts(at as *const u8, 16) };
++        // Wine's hot-patch instruction, or (as its user32 has it) a jump
++        // through a pointer (`jmp [rip + d]`) and padding: the jump is
++        // moved whole, its displacement set right for where it lands.
++        let (entry, relative): (&[u8], &[usize]) = if found.starts_with(&HOT_PATCH) {
++            (&found[..8], &[])
++        } else if found.starts_with(&[0xff, 0x25]) && found[6..].iter().all(|b| *b == 0x90) {
++            (found, &[2])
++        } else {
++            tracing::warn!(
++                ?found,
++                "vr: GetForegroundWindow does not begin as expected; a mod menu hears the controllers only with the title's window in front"
++            );
++            return;
++        };
++        let entry = entry.to_vec();
++        // SAFETY: whole instructions without a relative branch (the jump
++        // goes through a pointer, whose displacement is named); the hook
++        // has the function's signature and lives for ever.
++        match unsafe {
++            victory_loader::detour::detour(
++                at,
++                &entry,
++                relative,
++                foreground_in_vr as *const () as usize,
++                &FOREGROUND_ORIGINAL,
++            )
++        } {
++            Ok(()) => tracing::info!("vr: the window in front is answered for in this process"),
++            Err(e) => tracing::warn!(error = %e, "vr: GetForegroundWindow not hooked"),
++        }
++    }
++
++    /// The controllers work the mod menu (a stick and A and B are its
 +    /// keys, and the title gets nothing): from its shortcut until it is
 +    /// pressed again or a trigger is pulled.
 +    static MOD_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    /// The mod menu is open, by what it lets through of the pad to the
++    /// title (`mod_menu_probe`), and whether that has ever been seen to tell.
++    static MOD_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    static PROBE_TELLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    /// The controllers work the mod menu now: the title gets nothing of them.
++    static IN_MOD_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    /// A is still down from the shortcut that opened the mod menu.
++    static A_AFTER_SHORTCUT: std::sync::atomic::AtomicBool =
++        std::sync::atomic::AtomicBool::new(false);
++    /// XInput's own function is the one hooked (not one a mod menu answers
++    /// for it): the mod menu's own reading sees the controllers too.
++    static XINPUT_REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++    /// The first pad's state as the title's own call of XInput got it,
++    /// against the mark the hook under it leaves (the right stick's x is
++    /// never 0 there): a mod menu between the two (its hook of the title's
++    /// import) passes the state on while it is closed and holds the pad
++    /// back from the title while it is open (no pad, or all of it 0). The
++    /// mark is taken out again.
++    fn mod_menu_probe(
++        result: u32,
++        state: &mut windows_sys::Win32::UI::Input::XboxController::XINPUT_STATE,
++    ) {
++        if !XINPUT_REAL.load(Ordering::Relaxed) {
++            return;
++        }
++        let open = result != 0 || state.Gamepad.sThumbRX == 0;
++        if state.Gamepad.sThumbRX == 1 {
++            state.Gamepad.sThumbRX = 0;
++        }
++        // Three readings in a row change it.
++        static RUN: AtomicU32 = AtomicU32::new(0);
++        if MOD_MENU_OPEN.load(Ordering::Relaxed) == open {
++            RUN.store(0, Ordering::Relaxed);
++        } else if RUN.fetch_add(1, Ordering::Relaxed) >= 2 {
++            RUN.store(0, Ordering::Relaxed);
++            MOD_MENU_OPEN.store(open, Ordering::Relaxed);
++            if open {
++                PROBE_TELLS.store(true, Ordering::Relaxed);
++            }
++            tracing::info!(
++                open,
++                "vr: the mod menu is open or closed, by what it lets through of the pad"
++            );
++        }
++    }
++
++    /// The address of the function `name` that the library at `base`
++    /// exports, read from its own export table: `GetProcAddress` may be
++    /// answered by something else in the process (a mod menu gives a
++    /// function of its own for XInput's, and reads the real one itself).
++    ///
++    /// # Safety
++    /// `base` is where a 64-bit library is mapped.
++    unsafe fn exported(base: usize, name: &[u8]) -> Option<usize> {
++        // SAFETY: the headers and export directory of a mapped library.
++        unsafe {
++            let word = |at: usize| (at as *const u32).read_unaligned() as usize;
++            if (base as *const u16).read_unaligned() != 0x5a4d {
++                return None;
++            }
++            let headers = base + word(base + 0x3c);
++            if word(headers) != 0x4550 || ((headers + 0x18) as *const u16).read_unaligned() != 0x20b {
++                return None;
++            }
++            let (directory, size) = (word(headers + 0x88), word(headers + 0x8c));
++            if directory == 0 {
++                return None;
++            }
++            let at = base + directory;
++            let (functions, names, ordinals) = (
++                base + word(at + 0x1c),
++                base + word(at + 0x20),
++                base + word(at + 0x24),
++            );
++            for i in 0..word(at + 0x18) {
++                let text = std::ffi::CStr::from_ptr((base + word(names + i * 4)) as *const _);
++                if text.to_bytes() == name {
++                    let ordinal = usize::from(((ordinals + i * 2) as *const u16).read_unaligned());
++                    let function = word(functions + ordinal * 4);
++                    // A forwarder (a name inside the directory) is no function here.
++                    return (!(directory..directory + size).contains(&function))
++                        .then_some(base + function);
++                }
++            }
++            None
++        }
++    }
 +
 +    static XINPUT_ORIGINAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 +
@@ -6528,6 +7261,10 @@ index fb24983..b7baede 100644
 +        pad.sThumbLY = stick(pad.sThumbLY, vr.left_y);
 +        pad.sThumbRX = stick(pad.sThumbRX, vr.right_x);
 +        pad.sThumbRY = stick(pad.sThumbRY, vr.right_y);
++        // The mark `mod_menu_probe` looks for: never 0 (1 of 32767 is nothing).
++        if pad.sThumbRX == 0 {
++            pad.sThumbRX = 1;
++        }
 +        result
 +    }
 +
@@ -6537,35 +7274,40 @@ index fb24983..b7baede 100644
 +    pub(crate) fn hook_xinput_for_vr() {
 +        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 +        const HOT_PATCH: [u8; 8] = [0x48, 0x8d, 0xa4, 0x24, 0x00, 0x00, 0x00, 0x00];
++        // What `GetProcAddress` says, and what the library itself exports:
++        // a mod menu (Menyoo) answers for the first with a function of its
++        // own and reads the second itself, so the controllers belong in
++        // the second.
 +        // SAFETY: NUL-terminated names; the library stays loaded.
-+        let function = unsafe {
++        let (asked, own) = unsafe {
 +            let library = LoadLibraryA(c"xinput1_4.dll".as_ptr().cast());
 +            if library.is_null() {
 +                return;
 +            }
-+            GetProcAddress(library, c"XInputGetState".as_ptr().cast())
++            (
++                GetProcAddress(library, c"XInputGetState".as_ptr().cast()).map(|f| f as usize),
++                exported(library as usize, b"XInputGetState"),
++            )
 +        };
-+        let Some(function) = function else {
-+            return;
-+        };
-+        let at = function as usize;
 +        // SAFETY: the first bytes of a function in a loaded library.
-+        let found = unsafe { std::slice::from_raw_parts(at as *const u8, HOT_PATCH.len()) };
-+        // Or, in the build of it that is loaded beside Menyoo: `push rbp`;
-+        // `sub rsp, 30h`.
++        let begins = |at: usize| unsafe { std::slice::from_raw_parts(at as *const u8, 8) };
++        // Or, of the function a mod menu answers with: `push rbp`; `sub rsp, 30h`.
 +        const FRAME: [u8; 5] = [0x55, 0x48, 0x83, 0xec, 0x30];
-+        let entry: &[u8] = if found.starts_with(&FRAME) {
-+            &FRAME
-+        } else {
-+            &HOT_PATCH
++        let (at, entry, real): (usize, &[u8], bool) = match (own, asked) {
++            (Some(own), _) if begins(own).starts_with(&HOT_PATCH) => (own, &HOT_PATCH, true),
++            (_, Some(asked)) if begins(asked).starts_with(&FRAME) => (asked, &FRAME, false),
++            (_, Some(asked)) if begins(asked).starts_with(&HOT_PATCH) => {
++                (asked, &HOT_PATCH, own.is_none_or(|own| own == asked))
++            }
++            _ => {
++                tracing::warn!(
++                    asked = ?asked.map(begins),
++                    own = ?own.map(begins),
++                    "vr: XInput's function does not begin as expected; a mod menu will not see the headset's controllers"
++                );
++                return;
++            }
 +        };
-+        if !found.starts_with(entry) {
-+            tracing::warn!(
-+                ?found,
-+                "vr: XInput's function does not begin as expected; Menyoo will not see the headset's controllers"
-+            );
-+            return;
-+        }
 +        // SAFETY: one whole instruction without a branch or a RIP-relative
 +        // part; the hook has the function's signature and lives for ever.
 +        match unsafe {
@@ -6577,9 +7319,16 @@ index fb24983..b7baede 100644
 +                &XINPUT_ORIGINAL,
 +            )
 +        } {
-+            Ok(()) => tracing::info!("vr: the headset's controllers are XInput's first pad too"),
++            Ok(()) => {
++                XINPUT_REAL.store(real, Ordering::Relaxed);
++                tracing::info!(
++                    xinputs_own_function = real,
++                    answered_for_by_another = asked != own,
++                    "vr: the headset's controllers are XInput's first pad too"
++                );
++            }
 +            Err(e) => {
-+                tracing::warn!(error = %e, "vr: XInput not hooked; Menyoo will not see the headset's controllers")
++                tracing::warn!(error = %e, "vr: XInput not hooked; a mod menu will not see the headset's controllers")
 +            }
 +        }
 +    }
@@ -6589,10 +7338,17 @@ index fb24983..b7baede 100644
 +            // The headset's controllers are part of the first pad
 +            // (`VICTORY_VR=1`), and are that pad when there is no other.
 +            let vr = if slot == 0 { vr_pad() } else { None };
++            // While they work a mod menu the title gets nothing of them
++            // (what they are given as there is the menu's, not the title's).
++            let vr = if IN_MOD_MENU.load(Ordering::Relaxed) {
++                vr.map(|_| PadState::default())
++            } else {
++                vr
++            };
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2712,24 @@ mod host {
+@@ -2311,13 +3060,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6620,7 +7376,7 @@ index fb24983..b7baede 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +3004,10 @@ mod host {
+@@ -2592,7 +3352,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6863,10 +7619,10 @@ index 670c377..9c49f8b 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..af23d0f
+index 0000000..0761c6f
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1129 @@
+@@ -0,0 +1,1367 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -7381,6 +8137,149 @@ index 0000000..af23d0f
 +    }
 +}
 +
++/// `VICTORY_VR_TEST_TURN_STICK=1` (a test run): the right stick is held to
++/// the right, to see what turns the view and what does not.
++fn test_turn_stick() -> f32 {
++    static ON: LazyLock<bool> =
++        LazyLock::new(|| std::env::var_os("VICTORY_VR_TEST_TURN_STICK").is_some_and(|v| v == "1"));
++    if *ON { 1.0 } else { 0.0 }
++}
++
++/// What decides whether the right stick turns the view.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct CarState {
++    /// The player sits in a vehicle.
++    pub(crate) seated: bool,
++    /// The title's controls, once they can be read.
++    pub(crate) controls: Option<victory_loader::keyboard_events::Controls>,
++}
++
++/// Whether the right stick is kept from turning the view.
++///
++/// It is while something is done at or in a car that takes the sticks: on
++/// foot with the title's on-foot movement off outside its menus (a lock
++/// picked at a door, getting in or out, a scene), and in a vehicle while its
++/// driving controls are off (a car hot-wired, a menu). It turns the view on
++/// foot as ever, and again in a vehicle once that is driven.
++pub(crate) fn stick_look_locked(state: CarState) -> bool {
++    let Some(controls) = state.controls else {
++        // Not known yet: as it was before the controls were read.
++        return state.seated;
++    };
++    if state.seated {
++        !controls.driving
++    } else {
++        !controls.on_foot && !controls.driving && !controls.menu
++    }
++}
++
++/// Whether the right stick is kept from turning the view
++/// ([`stick_look_locked`]; `VICTORY_VR_TURN_LOCK=0`: it always turns it), and
++/// how far the vehicle the player sits in has turned since the last call
++/// (radians; the view turns with it, as a seat does; `VICTORY_VR_CAR_FOLLOW=0`:
++/// the view keeps its heading in a vehicle).
++///
++/// Each change is logged with the ids of the title's actions that came on
++/// and went off, for finding what a new kind of car action looks like.
++fn turn_lock(base: usize) -> (bool, f32) {
++    static SEAT: std::sync::Mutex<Option<f32>> = std::sync::Mutex::new(None);
++    let seated = read_usize(base + CURRENT_VEHICLE).is_some_and(|v| v >= 0x1_0000);
++    let mut turned = 0.0;
++    {
++        let mut seat = SEAT.lock().unwrap_or_else(|e| e.into_inner());
++        let ped = PLAYER_PED.load(Ordering::Relaxed);
++        let forward = (seated && ped >= 0x1_0000)
++            .then(|| read_floats::<3>(ped + PED_MATRIX + 0x10))
++            .flatten()
++            .filter(|f| f[0].hypot(f[1]) > 0.3);
++        match forward {
++            Some(forward) => {
++                let heading = heading_pitch(forward).0;
++                if let Some(last) = *seat {
++                    let by = (heading - last + std::f32::consts::PI)
++                        .rem_euclid(std::f32::consts::TAU)
++                        - std::f32::consts::PI;
++                    // (A jump is the player put somewhere else, not a turn.)
++                    if by.abs() < 0.6
++                        && victory_gpu::vr::setting("VICTORY_VR_CAR_FOLLOW", 1.0, 0.0..=1.0) >= 0.5
++                    {
++                        turned = by;
++                    }
++                }
++                *seat = Some(heading);
++            }
++            None => *seat = None,
++        }
++    }
++    // The title's actions are read every 50 ms, not every frame.
++    struct Seen {
++        at: std::time::Instant,
++        active: Vec<u32>,
++        state: Option<(CarState, bool)>,
++    }
++    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    let seen = seen.get_or_insert_with(|| Seen {
++        at: std::time::Instant::now() - std::time::Duration::from_secs(1),
++        active: Vec::new(),
++        state: None,
++    });
++    let mut came_went = None;
++    if seen.at.elapsed() >= std::time::Duration::from_millis(50) {
++        seen.at = std::time::Instant::now();
++        if let Some(active) = victory_loader::keyboard_events::active_actions(base) {
++            let came: Vec<u32> = active
++                .iter()
++                .copied()
++                .filter(|id| !seen.active.contains(id))
++                .collect();
++            let went: Vec<u32> = seen
++                .active
++                .iter()
++                .copied()
++                .filter(|id| !active.contains(id))
++                .collect();
++            if !came.is_empty() || !went.is_empty() {
++                came_went = Some((came, went));
++            }
++            seen.active = active;
++        }
++    }
++    let controls = (!seen.active.is_empty())
++        .then(|| victory_loader::keyboard_events::controls_of(&seen.active));
++    let state = CarState { seated, controls };
++    let locked = victory_gpu::vr::setting("VICTORY_VR_TURN_LOCK", 1.0, 0.0..=1.0) >= 0.5
++        && stick_look_locked(state);
++    let changed = seen.state != Some((state, locked));
++    seen.state = Some((state, locked));
++    // (The actions that come and go with nothing else changing, a wheel's
++    // or a prompt's, are logged only when asked for: `VICTORY_VR_CAR_LOG=1`.)
++    static ALL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_CAR_LOG").is_some_and(|v| v == "1")
++    });
++    if changed || (*ALL && came_went.is_some()) {
++        let hex = |ids: &[u32]| {
++            ids.iter()
++                .map(|id| format!("{id:08x}"))
++                .collect::<Vec<_>>()
++                .join(" ")
++        };
++        let (came, went) = came_went.unwrap_or_default();
++        tracing::info!(
++            locked,
++            in_a_vehicle = seated,
++            on_foot_controls = ?controls.map(|c| c.on_foot),
++            driving_controls = ?controls.map(|c| c.driving),
++            menu = ?controls.map(|c| c.menu),
++            actions_on = seen.active.len(),
++            came_on = %hex(&came),
++            went_off = %hex(&went),
++            "vr: car: whether the right stick turns the view"
++        );
++    }
++    (locked, turned)
++}
++
 +/// The heading in the world of the headset's heading 0 (radians,
 +/// counter-clockwise seen from above, 0 along the world's +Y), and when the
 +/// view was last made from it.
@@ -7498,15 +8397,31 @@ index 0000000..af23d0f
 +            Some((z, at)) => {
 +                let pad =
 +                    victory_gpu::vr::pad().filter(|p| p.right_grip < 0.5 && p.left_grip < 0.5);
-+                let push = pad.map_or(0.0, |p| p.right_stick[0]);
++                let push = pad.map_or(test_turn_stick(), |p| p.right_stick[0]);
 +                let push = if push.abs() > 0.25 { push } else { 0.0 };
++                // Not in a vehicle and not while the sticks are something
++                // else's (a lock picked, a car hot-wired): the view then
++                // turns with the vehicle alone.
++                let (locked, with_vehicle) = turn_lock(base);
++                let push = if locked { 0.0 } else { push };
 +                let speed = victory_gpu::vr::setting("VICTORY_VR_TURN_SPEED", 120.0, 0.0..=360.0);
-+                z - push * speed.to_radians() * now.duration_since(at).as_secs_f32()
++                z - push * speed.to_radians() * now.duration_since(at).as_secs_f32() + with_vehicle
 +            }
 +            None if ours => return None,
 +            None => is.0 - head_yaw,
 +        };
 +        *zero = Some((kept, now));
++        if test_turn_stick() != 0.0 {
++            static SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
++            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
++            if said.is_none_or(|at| at.elapsed().as_millis() >= 1000) {
++                *said = Some(now);
++                tracing::info!(
++                    heading_degrees = kept.to_degrees().rem_euclid(360.0),
++                    "vr: (test) the view's heading with the right stick held"
++                );
++            }
++        }
 +        kept
 +    };
 +    // The headset's axes (x right, y up, -z ahead) in the world's (x right,
@@ -7977,6 +8892,85 @@ index 0000000..af23d0f
 +mod tests {
 +    use super::*;
 +
++    /// The car actions the lock is for, in the order they come when a car
++    /// is stolen: the stick turns the view on foot and once the car is
++    /// driven, and not while a lock is picked, the player gets in, or the
++    /// car is hot-wired.
++    #[test]
++    fn the_stick_is_locked_for_car_actions_and_free_to_drive() {
++        use victory_loader::keyboard_events::Controls;
++        let c = |on_foot, driving, menu| {
++            Some(Controls {
++                on_foot,
++                driving,
++                menu,
++            })
++        };
++        for (what, seated, controls, locked) in [
++            ("walking up to the car", false, c(true, false, false), false),
++            (
++                "picking the door's lock",
++                false,
++                c(false, false, false),
++                true,
++            ),
++            ("getting in", false, c(false, false, false), true),
++            (
++                "seated, the car not started (hot-wiring)",
++                true,
++                c(false, false, false),
++                true,
++            ),
++            ("driving", true, c(false, true, false), false),
++            (
++                "driving with a weapon wheel open (driving controls stay on)",
++                true,
++                c(false, true, false),
++                false,
++            ),
++            (
++                "the pause menu while driving",
++                true,
++                c(false, false, true),
++                true,
++            ),
++            ("driving again", true, c(false, true, false), false),
++            (
++                "getting out (still seated, driving controls off)",
++                true,
++                c(false, false, false),
++                true,
++            ),
++            (
++                "getting out (no longer seated, walking not back yet)",
++                false,
++                c(false, false, false),
++                true,
++            ),
++            ("on foot again", false, c(true, false, false), false),
++            (
++                "the pause menu on foot",
++                false,
++                c(false, false, true),
++                false,
++            ),
++            (
++                "a seat the title gives driving controls for before the vehicle is known",
++                false,
++                c(false, true, false),
++                false,
++            ),
++            ("the controls not read yet, on foot", false, None, false),
++            ("the controls not read yet, in a vehicle", true, None, true),
++        ] {
++            assert_eq!(
++                stick_look_locked(CarState { seated, controls }),
++                locked,
++                "{what}"
++            );
++        }
++    }
++
 +    #[test]
 +    fn positions_survive_packing_into_sectors() {
 +        for world in [
@@ -7998,10 +8992,10 @@ index 0000000..af23d0f
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..e1d1554
+index 0000000..398cbd5
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1585 @@
+@@ -0,0 +1,1704 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -8455,6 +9449,101 @@ index 0000000..e1d1554
 +    }
 +}
 +
++/// The firing grip seen for each weapon model in each hand (the model's
++/// hash, the hand, the grip): what a weapon of that model is held by where
++/// the title does not show its grip (in a vehicle).
++static GRIPS: Mutex<Vec<(u64, usize, (Quat, Vec3))>> = Mutex::new(Vec::new());
++
++fn model_of(entity: usize) -> Option<u64> {
++    let model = cam::read_usize(entity + 0x20).filter(|m| *m >= 0x1_0000)?;
++    cam::read::<8>(model + 0x60).map(u64::from_le_bytes)
++}
++
++/// Keeps the firing grip of the weapon in `hand` for its model, once known.
++fn remember_grip(hand: usize, object: usize) {
++    let grip = {
++        let kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
++        match kept[hand]
++            .as_ref()
++            .filter(|h| h.object == object)
++            .and_then(|h| h.aimed)
++        {
++            Some(grip) => grip,
++            None => return,
++        }
++    };
++    let Some(model) = model_of(object) else {
++        return;
++    };
++    let mut grips = GRIPS.lock().unwrap_or_else(|e| e.into_inner());
++    if !grips.iter().any(|g| g.0 == model && g.1 == hand) && grips.len() < 64 {
++        grips.push((model, hand, grip));
++    }
++}
++
++/// The grip to hold the weapon `object` by in `hand` without looking at
++/// where the title has it: its model's firing grip from before, or the way
++/// this one was last held. Counts as holding it.
++fn known_grip(hand: usize, object: usize) -> Option<(Quat, Vec3)> {
++    let of_model = model_of(object).and_then(|model| {
++        let grips = GRIPS.lock().unwrap_or_else(|e| e.into_inner());
++        grips
++            .iter()
++            .find(|g| g.0 == model && g.1 == hand)
++            .map(|g| g.2)
++    });
++    let mut kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
++    let now = std::time::Instant::now();
++    match kept[hand].as_mut().filter(|h| h.object == object) {
++        Some(held) => {
++            held.at = now;
++            if held.aimed.is_none()
++                && let Some(grip) = of_model
++            {
++                held.aimed = Some(grip);
++                held.grip = grip;
++            }
++            Some(held.grip)
++        }
++        None => {
++            let grip = of_model?;
++            kept[hand] = Some(Held {
++                object,
++                holds: Vec::new(),
++                aimed: Some(grip),
++                last: grip,
++                still: 0,
++                grip,
++                first: now,
++                at: now,
++            });
++            Some(grip)
++        }
++    }
++}
++
++/// The player's right, forward and up and where they are, read now.
++fn ped_now() -> Option<([Vec3; 3], Vec3)> {
++    let ped = cam::PLAYER_PED.load(Ordering::Relaxed);
++    if ped < 0x1_0000 {
++        return None;
++    }
++    let row = |at: usize| -> Option<Vec3> {
++        let [x, y, z]: [f32; 3] = cam::read_floats(at)?;
++        let v = Vec3::new(x, y, z);
++        (0.5..=1.5)
++            .contains(&v.length())
++            .then(|| v.normalized_or(v))
++    };
++    let axes = [
++        row(ped + cam::PED_MATRIX)?,
++        row(ped + cam::PED_MATRIX + 0x10)?,
++        row(ped + cam::PED_MATRIX + 0x20)?,
++    ];
++    let [x, y, z] = cam::entity_position(ped)?;
++    Some((axes, Vec3::new(x, y, z)))
++}
++
 +/// The title sets an entity's matrix: a weapon in a hand of the player's
 +/// gets the matrix that hand's movement gives it.
 +extern "system" fn set_matrix(entity: usize, matrix: *const [f32; 16], tell: u8) -> usize {
@@ -8489,21 +9578,37 @@ index 0000000..e1d1554
 +        m[15].to_bits(),
 +    ]);
 +    let at = Vec3::new(x, y, z);
-+    let [right, forward, up] = hand.axes;
++    // Where the player is right now, which this matrix was made from: the
++    // hand's own reading of it is taken once a game tick, and in a moving
++    // vehicle the player is half a metre on by the time the weapon is set.
++    let (axes, origin) = ped_now().unwrap_or((hand.axes, hand.origin));
++    let [right, forward, up] = axes;
 +    let ped = Quat::from_axes(right, forward, up);
 +    let in_ped = |world: Vec3| Vec3::new(world.dot(right), world.dot(forward), world.dot(up));
-+    let in_world = |p: Vec3| hand.origin + right * p.x + forward * p.y + up * p.z;
++    let in_world = |p: Vec3| origin + right * p.x + forward * p.y + up * p.z;
 +    let (animated_at, animated) = hand.animated;
 +    // While it is in that hand (not on its way to or from a holster).
-+    let from_hand = in_ped(at - hand.origin) - animated_at;
-+    if from_hand.length() > 0.35 {
++    let from_hand = in_ped(at - origin) - animated_at;
++    // In a vehicle the title holds it elsewhere for much of the time (in
++    // its other hand, by the window): it stays in this hand, by the grip
++    // known for it, and nothing is learned from where the title has it.
++    let elsewhere = from_hand.length() > 0.35;
++    let known = if elsewhere {
 +        PUT[2].fetch_add(1, Ordering::Relaxed);
-+        return original(entity, matrix, tell);
-+    }
++        let seated = cam::read_usize(BASE.load(Ordering::Relaxed) + cam::CURRENT_VEHICLE)
++            .is_some_and(|v| v >= 0x1_0000);
++        match seated.then(|| known_grip(which, entity)).flatten() {
++            Some(grip) => Some(grip),
++            None => return original(entity, matrix, tell),
++        }
++    } else {
++        None
++    };
 +    let weapon = Quat::from_axes(row(0), row(1), row(2));
 +    // While the title aims the weapon its barrel points where the title's
 +    // camera does: the model's axis nearest to that is the barrel's.
-+    if AIMING.load(Ordering::Relaxed)
++    if !elsewhere
++        && AIMING.load(Ordering::Relaxed)
 +        && let Some([x, y, z]) = cam::title_forward()
 +    {
 +        let ahead = Vec3::new(x, y, z);
@@ -8540,13 +9645,21 @@ index 0000000..e1d1554
 +        let barrel = row(0) * axis.x + row(1) * axis.y + row(2) * axis.z;
 +        barrel.dot(Vec3::new(x, y, z)) > 0.95
 +    });
-+    let (lie, place) = held_as(which, entity, lie_now, place_now, aims);
++    let (lie, place) = match known {
++        Some(grip) => grip,
++        None => {
++            let grip = held_as(which, entity, lie_now, place_now, aims);
++            remember_grip(which, entity);
++            grip
++        }
++    };
 +    // Where the title's animation has the left hand on the right hand's
 +    // weapon while it aims it (seen from the weapon): the place the left
 +    // hand takes when both hands are on it.
 +    // Taken once for a weapon, in the title's real aim (later the title's
 +    // own reload has that hand at the magazine, which is not its hold).
 +    if which == 1
++        && !elsewhere
 +        && aim_rests()
 +        && aims
 +        && !SUPPORT
@@ -8559,7 +9672,7 @@ index 0000000..e1d1554
 +        let in_ped_weapon = ped.inverse().after(weapon).normalized();
 +        let off = in_ped_weapon
 +            .inverse()
-+            .rotate(left_at - in_ped(at - hand.origin));
++            .rotate(left_at - in_ped(at - origin));
 +        // Only when the title's left hand is on the weapon: by its barrel's
 +        // line, between a little behind its origin and its muzzle's end.
 +        let axis = barrel_axis(1);
@@ -11213,6 +12326,293 @@ index 0000000..c63226d
 +    }
 +    true
 +}
+diff --git a/crates/victory-loader/src/keyboard_events.rs b/crates/victory-loader/src/keyboard_events.rs
+index 883b733..a50f6e9 100644
+--- a/crates/victory-loader/src/keyboard_events.rs
++++ b/crates/victory-loader/src/keyboard_events.rs
+@@ -425,6 +425,20 @@ pub fn clear_pad_buttons() {
+ /// The player is in a vehicle (used for smooth steering ramp and context re-translation).
+ pub static IN_VEHICLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
++/// Whether the title's on-foot movement is in use (its action is active): 0
++/// not known yet, 1 yes, 2 no (a vehicle, a menu, a scene, or something
++/// done with the sticks instead: picking a lock, hot-wiring).
++static ON_FOOT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
++
++/// Whether the title's on-foot movement is in use, once that is known.
++pub fn on_foot_controls() -> Option<bool> {
++    match ON_FOOT.load(Ordering::Relaxed) {
++        1 => Some(true),
++        2 => Some(false),
++        _ => None,
++    }
++}
++
+ /// Entity-memory seat synced from `victory_hle::vehicle::seat()` (`0` = on foot,
+ /// `1` = car/bike/boat driver, `2` = aircraft pilot, `3` = passenger, `u8::MAX` = unknown).
+ const SEAT_DRIVER: u8 = 1;
+@@ -659,6 +673,7 @@ fn watch_menus(base: usize) {
+         if play == 0 {
+             continue;
+         }
++        ON_FOOT.store(if action_active(play) { 1 } else { 2 }, Ordering::Relaxed);
+         let radial = action_active(find_action(base, RADIAL_SLOT_NEXT, &mut rad_next_ptr))
+             || action_active(find_action(base, RADIAL_SLOT_PREV, &mut rad_prev_ptr))
+             || action_active(find_action(base, SELECT_NEXT_WHEEL, &mut rad_tab_ptr));
+@@ -669,7 +684,12 @@ fn watch_menus(base: usize) {
+             .collect();
+         let nav = !navs.is_empty();
+         // (Not while the key is still down: the actions come on a frame or two after it.)
+-        if !radial && WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
++        if !radial
++            && WHEEL_HOLD
++                .lock()
++                .unwrap_or_else(|p| p.into_inner())
++                .is_none()
++        {
+             WHEEL_OPENED.store(false, Ordering::Relaxed);
+         }
+         let radial =
+@@ -915,7 +935,11 @@ fn flush() {
+ /// title's controller overlay, did nothing once it went). Not the arrow keys
+ /// while they are the d-pad, keys of the walk switches, nor a wheel's key.
+ fn press_again(base: usize, veh: bool) {
+-    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
++    if RELAY_TARGET
++        .lock()
++        .unwrap_or_else(|p| p.into_inner())
++        .is_none()
++    {
+         return;
+     }
+     let down = DOWN.lock().unwrap_or_else(|p| p.into_inner()).clone();
+@@ -1028,7 +1052,11 @@ fn release_all_held(into_menu: bool) {
+ 
+ /// Re-evaluates held keys when play context changes (e.g. holding W while getting into a car).
+ fn retranslate_held(base: usize, in_menu: bool) {
+-    if RELAY_TARGET.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
++    if RELAY_TARGET
++        .lock()
++        .unwrap_or_else(|p| p.into_inner())
++        .is_none()
++    {
+         return;
+     }
+     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+@@ -1290,6 +1318,58 @@ fn in_plane_now(base: usize) -> bool {
+     is_plane_context(veh, plane_pitch_up, non_plane_veh)
+ }
+ 
++/// What the title's controls are for right now.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Controls {
++    /// Its on-foot movement is in use.
++    pub on_foot: bool,
++    /// A vehicle's own driving (or flying) controls are in use.
++    pub driving: bool,
++    /// One of its menus is shown.
++    pub menu: bool,
++}
++
++/// Actions of driving or flying a vehicle: one of them is active while the
++/// player has its controls.
++const DRIVING_ACTIONS: [u32; 6] = [
++    VEH_ACCEL_ACTION,
++    joaat("INPUT_VEH_CAR_ACCELERATE"),
++    joaat("INPUT_VEH_PUSHBIKE_PEDAL"),
++    joaat("INPUT_VEH_BOAT_ACCELERATE"),
++    joaat("INPUT_VEH_HELI_STRAFE"),
++    PLANE_CHECK_ACTION,
++];
++
++/// [`Controls`] from the ids of the actions that are active.
++pub fn controls_of(active: &[u32]) -> Controls {
++    let on_foot = active.contains(&PLAY_ACTION);
++    Controls {
++        on_foot,
++        driving: active.iter().any(|id| DRIVING_ACTIONS.contains(id)),
++        menu: !on_foot && active.iter().any(|id| MENU_ACTIONS.contains(id)),
++    }
++}
++
++/// The ids of the title's actions that are active now (one pass over its
++/// action table at image base `base`); `None` before the table is there.
++pub fn active_actions(base: usize) -> Option<Vec<u32>> {
++    // SAFETY (both): the title's action array and its objects, read only.
++    let read32 = |at: usize| unsafe { std::ptr::read_volatile(at as *const u32) };
++    let read = |at: usize| unsafe { std::ptr::read_volatile(at as *const usize) };
++    let count = read32(base + ACTION_COUNT) as usize;
++    let array = read(base + ACTION_ARRAY);
++    if count == 0 || count > 4096 || array == 0 {
++        return None;
++    }
++    Some(
++        (0..count)
++            .map(|i| array + i * 0x160)
++            .filter(|&a| read32(a + 0x158) & 2 != 0)
++            .map(|a| read32(a + 0x128))
++            .collect(),
++    )
++}
++
+ /// Finds the first active action (`+0x158` bit `0x2`) in `actions` that has pad binding record(s)
+ /// (`0x3000..=0x3013`).
+ fn resolve_active_sources(base: usize, actions: &[u32]) -> Option<(u32, Vec<(u32, bool, f32)>)> {
+@@ -1315,7 +1395,8 @@ fn resolve_sources_with_flags(
+     }
+     let mut in_plane: Option<bool> = None;
+     for &id in actions {
+-        if PLANE_ONLY_ACTIONS.contains(&id) && !*in_plane.get_or_insert_with(|| in_plane_now(base)) {
++        if PLANE_ONLY_ACTIONS.contains(&id) && !*in_plane.get_or_insert_with(|| in_plane_now(base))
++        {
+             continue;
+         }
+         let Some(action) = (0..count)
+@@ -1520,9 +1601,7 @@ unsafe fn translate(me: &Relay, e: &Event) -> bool {
+                 // injecting `0x3008` + raw `0x0900` into `BUFFER_HANDLER`: `BroadcastPadEvents`
+                 // emits the identical `0x3008` event AND `CPad` sees `LB` held/released in sync
+                 // with `WheelStick` while `LAST_ACTIVE_SOURCE` stays on gamepad across release.
+-                if !in_menu
+-                    && let Some(bit) = pad_button_for_wheel_open(id, &sources)
+-                {
++                if !in_menu && let Some(bit) = pad_button_for_wheel_open(id, &sources) {
+                     drop(held);
+                     *WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()) =
+                         Some((key, std::time::Instant::now(), std::time::Duration::ZERO));
+@@ -1980,6 +2059,30 @@ mod tests {
+         assert_eq!(joaat("input_jump"), 0xd9d0_e1c0);
+     }
+ 
++    #[test]
++    fn controls_are_read_from_the_active_actions() {
++        let on_foot = controls_of(&[PLAY_ACTION, joaat("INPUT_AIM")]);
++        assert_eq!(
++            (on_foot.on_foot, on_foot.driving, on_foot.menu),
++            (true, false, false)
++        );
++        let driving = controls_of(&[VEH_ACCEL_ACTION, joaat("INPUT_VEH_CAR_ACCELERATE")]);
++        assert_eq!(
++            (driving.on_foot, driving.driving, driving.menu),
++            (false, true, false)
++        );
++        let paused = controls_of(&[joaat("INPUT_FRONTEND_ACCEPT")]);
++        assert_eq!(
++            (paused.on_foot, paused.driving, paused.menu),
++            (false, false, true)
++        );
++        // Something done with the sticks (a lock picked, a car hot-wired).
++        assert_eq!(
++            controls_of(&[joaat("INPUT_SCRIPT_PAD_LEFT")]),
++            Controls::default()
++        );
++    }
++
+     /// A menu is walking off with a menu's own action on: a scripted scene
+     /// that only took walking away is play (the mouse looks around there), a
+     /// wheel held open is play also in a menu's place, and in play the
+@@ -2133,12 +2236,27 @@ mod tests {
+                 .expect("key missing from default native keys")
+         };
+         assert_eq!(find_play(b'A' as u32)[0], joaat("INPUT_VEH_PLANE_YAW_LEFT"));
+-        assert_eq!(find_play(b'D' as u32)[0], joaat("INPUT_VEH_PLANE_YAW_RIGHT"));
+-        assert_eq!(find_play(b'I' as u32)[0], joaat("INPUT_VEH_PLANE_PITCH_DOWN_ONLY"));
++        assert_eq!(
++            find_play(b'D' as u32)[0],
++            joaat("INPUT_VEH_PLANE_YAW_RIGHT")
++        );
++        assert_eq!(
++            find_play(b'I' as u32)[0],
++            joaat("INPUT_VEH_PLANE_PITCH_DOWN_ONLY")
++        );
+         assert_eq!(find_play(b'I' as u32)[1], joaat("INPUT_VEH_PLANE_PITCH_UD"));
+-        assert_eq!(find_play(b'J' as u32)[0], joaat("INPUT_VEH_PLANE_ROLL_LEFT_ONLY"));
+-        assert_eq!(find_play(b'K' as u32)[0], joaat("INPUT_VEH_PLANE_PITCH_UP_ONLY"));
+-        assert_eq!(find_play(b'L' as u32)[0], joaat("INPUT_VEH_PLANE_ROLL_RIGHT_ONLY"));
++        assert_eq!(
++            find_play(b'J' as u32)[0],
++            joaat("INPUT_VEH_PLANE_ROLL_LEFT_ONLY")
++        );
++        assert_eq!(
++            find_play(b'K' as u32)[0],
++            joaat("INPUT_VEH_PLANE_PITCH_UP_ONLY")
++        );
++        assert_eq!(
++            find_play(b'L' as u32)[0],
++            joaat("INPUT_VEH_PLANE_ROLL_RIGHT_ONLY")
++        );
+         assert_eq!(find_play(b'L' as u32)[1], joaat("INPUT_VEH_PLANE_ROLL_LR"));
+     }
+ 
+@@ -2165,8 +2283,14 @@ mod tests {
+         assert_eq!(find(0x14).1[0], joaat("INPUT_SPECIAL_ABILITY"));
+ 
+         let (lmb_play, lmb_menu) = find(0x7c);
+-        let script_rt = lmb_play.iter().position(|&a| a == joaat("INPUT_SCRIPT_RT")).unwrap();
+-        let skip_cutscene = lmb_play.iter().position(|&a| a == joaat("INPUT_SKIP_CUTSCENE")).unwrap();
++        let script_rt = lmb_play
++            .iter()
++            .position(|&a| a == joaat("INPUT_SCRIPT_RT"))
++            .unwrap();
++        let skip_cutscene = lmb_play
++            .iter()
++            .position(|&a| a == joaat("INPUT_SKIP_CUTSCENE"))
++            .unwrap();
+         assert!(script_rt < skip_cutscene);
+         assert_eq!(lmb_menu[0], joaat("INPUT_SCRIPT_RT"));
+ 
+@@ -2362,10 +2486,22 @@ mod tests {
+                 .map(|(_, play, _)| play.as_slice())
+                 .expect("key missing from default native keys")
+         };
+-        assert_eq!(find_play(b'W' as u32)[0], joaat("INPUT_VEH_PLANE_THROTTLE_UP"));
+-        assert_eq!(find_play(b'W' as u32)[1], joaat("INPUT_VEH_FLY_THROTTLE_UP"));
+-        assert_eq!(find_play(b'S' as u32)[0], joaat("INPUT_VEH_PLANE_THROTTLE_DOWN"));
+-        assert_eq!(find_play(b'S' as u32)[1], joaat("INPUT_VEH_FLY_THROTTLE_DOWN"));
++        assert_eq!(
++            find_play(b'W' as u32)[0],
++            joaat("INPUT_VEH_PLANE_THROTTLE_UP")
++        );
++        assert_eq!(
++            find_play(b'W' as u32)[1],
++            joaat("INPUT_VEH_FLY_THROTTLE_UP")
++        );
++        assert_eq!(
++            find_play(b'S' as u32)[0],
++            joaat("INPUT_VEH_PLANE_THROTTLE_DOWN")
++        );
++        assert_eq!(
++            find_play(b'S' as u32)[1],
++            joaat("INPUT_VEH_FLY_THROTTLE_DOWN")
++        );
+         assert!(find_play(b'I' as u32).contains(&joaat("INPUT_VEH_FLY_PITCH_DOWN_ONLY")));
+         assert!(find_play(b'K' as u32).contains(&joaat("INPUT_VEH_FLY_PITCH_UP_ONLY")));
+         assert!(find_play(b'J' as u32).contains(&joaat("INPUT_VEH_FLY_ROLL_LEFT_ONLY")));
+@@ -2392,7 +2528,10 @@ mod tests {
+         );
+         // Vehicle Tab action or non-LB binding stays on the normal relay path.
+         assert_eq!(
+-            pad_button_for_wheel_open(joaat("INPUT_VEH_SELECT_NEXT_WEAPON"), &[(0x3007, false, 1.0)]),
++            pad_button_for_wheel_open(
++                joaat("INPUT_VEH_SELECT_NEXT_WEAPON"),
++                &[(0x3007, false, 1.0)]
++            ),
+             None
+         );
+         assert_eq!(
+@@ -2434,7 +2573,12 @@ mod tests {
+         // Releasing Tab drops LB immediately on poll while keeping IN_WHEEL true until HUD closes.
+         assert_eq!(sync_pad_buttons(&[]), 0);
+         assert!(IN_WHEEL.load(Ordering::Relaxed));
+-        assert!(WHEEL_HOLD.lock().unwrap_or_else(|p| p.into_inner()).is_none());
++        assert!(
++            WHEEL_HOLD
++                .lock()
++                .unwrap_or_else(|p| p.into_inner())
++                .is_none()
++        );
+         assert!(release_pad_button(0x09));
+         assert!(!release_pad_button(0x09));
+ 
 diff --git a/crates/victory-vr/Cargo.toml b/crates/victory-vr/Cargo.toml
 new file mode 100644
 index 0000000..fcf0081
@@ -12195,7 +13595,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..74dfdc2 100644
+index cd346d4..dc23fd5 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -12305,7 +13705,7 @@ index cd346d4..74dfdc2 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,241 @@ VICTORY_LOG=info
+@@ -518,6 +611,247 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12351,14 +13751,23 @@ index cd346d4..74dfdc2 100644
 +# on, whatever the output resolution above says for the flat screen. Much
 +# slower; switch it off for more frames a second. Applies at the next start.
 +# label: VR sharpest picture (4K)
-+VICTORY_VR_SHARP=1
++VICTORY_VR_SHARP=0
 +
-+# Frame generation in the headset: a generated picture between every two real
-+# ones (AMD's, with FSR 4 on). Off by default: the headset does not yet take
-+# more pictures a second with it, and the mod menu does not show right while
-+# it is on. Applies at the next start.
-+# label: VR frame generation (experimental)
++# AMD's frame generation in the headset (experimental, off): it flickered in
++# the headset and gave no smoother picture. Applies at the next start.
++# label: VR frame generation, AMD (experimental)
 +VICTORY_VR_FRAMEGEN=0
++
++# The right stick does not turn the view while the sticks are used for
++# something else at or in a car (a lock picked, getting in, hot-wiring); it
++# turns it again once you drive. Applies at once.
++# label: VR stick-look locked at and in cars
++VICTORY_VR_TURN_LOCK=1
++
++# In a vehicle the view turns with the vehicle, as its seat does. Off: the
++# view keeps facing where it did when the vehicle turns. Applies at once.
++# label: VR view turns with the vehicle
++VICTORY_VR_CAR_FOLLOW=1
 +
 +# How bright the game's picture is in the headset. A headset's screens fill
 +# the whole view, so daylight glares more than on a monitor: lower it if the
@@ -12522,13 +13931,10 @@ index cd346d4..74dfdc2 100644
 +VICTORY_VR_TURN_SPEED=120
 +
 +# Load the Menyoo mod menu in VR too (needs VICTORY_MENYOO set, as without VR).
-+# In the headset: hold A and X together for three seconds to open or close
-+# it. While it is open the controllers work it and not the game: either
-+# stick moves through it, A selects, B goes back. Pull a trigger to get the
-+# controllers back for the game (after closing it from inside with B). A mod
-+# menu opened some other way: hold the right stick pressed in and use the
-+# left stick, A and B. (These press its keyboard keys: F7 and the numpad.)
-+# Applies at the next start.
++# In the headset: hold A and X together for a second to open it.
++# While it is open (however it was opened) the controllers work it and not
++# the game: either stick moves through it, A selects, B goes back and, at its
++# first page, closes it. Applies at the next start.
 +# label: VR mod menu (Menyoo)
 +VICTORY_VR_MENYOO=1
 +
@@ -12540,18 +13946,35 @@ index cd346d4..74dfdc2 100644
 +VICTORY_VR_MODMENU_PART=0.32
 +
 +# How large the mod menu is in the headset. Applies at once.
-+# choices: 1|1.3|1.6|1.9|2.2|2.6
++# choices: 1|1.25|1.5|1.75|2|2.5
 +# label: VR mod menu size
-+VICTORY_VR_MODMENU_SIZE=1.9
++VICTORY_VR_MODMENU_SIZE=1.5
 +
  # group: Menu
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..b2ea867 100755
+index f8adb10..d3dd952 100755
 --- a/run.sh
 +++ b/run.sh
-@@ -130,6 +130,79 @@ if [ -f "$root/run.conf" ]; then
+@@ -37,6 +37,16 @@ if [ ! -d "${GAME:-}" ]; then stop "no game" "write GAME=/path/to/your/dump in $
+ # One run at a time: two share the prefix and the caches, the second fails
+ # with "Access denied (os error 5)" and its exit stops the wineserver under
+ # the first (both runs of 11:09 and of 11:22 on 2026-12-02 ended together).
++# Two starts in the same instant (a double click) both saw no game running and both went
++# on: one start at a time looks, and waits a moment so the other's scope is there to see.
++if [ "$mode" = play ]; then
++  exec 8>"${XDG_RUNTIME_DIR:-/tmp}/victory-play.lock"
++  if ! flock -n 8; then
++    echo "already starting: another start of the game is under way."
++    exit 1
++  fi
++  ( sleep 20; flock -u 8 ) 8>&8 &
++fi
+ running=$(systemctl --user list-units --state=active --no-legend 'um-*.scope' 2>/dev/null | awk '{print $1; exit}')
+ if [ -n "$running" ]; then
+   echo "already running ($running): it shows no window while it prepares shaders and pipelines."
+@@ -130,6 +140,91 @@ if [ -f "$root/run.conf" ]; then
  fi
  export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
  for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
@@ -12583,16 +14006,19 @@ index f8adb10..b2ea867 100755
 +      [ -e "$vr_active" ] || [ "${VICTORY_VR_TEST:-}" = 1 ] || [ "${VICTORY_VR_MIRROR:-}" = 1 ] || stop "VR: no OpenXR runtime is active for this user" "Start WiVRn (or another runtime) and connect the headset first, or take VICTORY_VR out."
 +      mkdir -p "$WINEPREFIX/drive_c/openxr" && cp -f "$vr_bridge" "$WINEPREFIX/drive_c/openxr/wineopenxr64.json"
 +      export VICTORY_VR_LOADER=$(win "$vr_loader")
-+      # The sharpest picture for the headset (VICTORY_VR_SHARP, on unless 0): the game's
++      # The sharpest picture for the headset (VICTORY_VR_SHARP=1; off unless asked for, for
++      # more frames a second: the output is then run.conf's own, 2560x1440): the game's
 +      # output is 3840x2160 for this run, whatever run.conf says for the flat screen (the
 +      # headset's picture is made at the output's size, and it shows only the middle of it).
-+      if [ "${VICTORY_VR_SHARP:-1}" != 0 ]; then
++      if [ "${VICTORY_VR_SHARP:-0}" != 0 ]; then
 +        export VICTORY_OUTPUT=3840x2160
 +        echo "VR: the sharpest picture (VICTORY_VR_SHARP): the output is 3840x2160 for this run."
 +      fi
 +      # A test run never goes to a headset, even with a runtime running (a headset left
 +      # connected would give it its own head and controllers, and show the test in it).
-+      if [ "${VICTORY_VR_TEST:-}" = 1 ]; then export XR_RUNTIME_JSON=/nonexistent; fi
++      # VICTORY_VR_TEST_HEADSET=1: it does go to the headset (a test the player watches in
++      # it, with the stand-in controls where the test has them).
++      if [ "${VICTORY_VR_TEST:-}" = 1 ] && [ "${VICTORY_VR_TEST_HEADSET:-0}" != 1 ]; then export XR_RUNTIME_JSON=/nonexistent; fi
 +      # Menyoo (the mod menu) is loaded with VR as without (VICTORY_VR_MENYOO=0: not): its
 +      # menu opens with the right grip held and the left stick pushed left. Its own
 +      # first-person and camera options are not for VR, which places the camera itself.
@@ -12601,9 +14027,8 @@ index f8adb10..b2ea867 100755
 +      # queue (the direct kind: each generated picture is presented as a real one is, so it
 +      # goes to the headset too). MAKO's works on the window's swap chain alone and stays off.
 +      vr_off="VICTORY_MAKO VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FIDELITYFX_FRAMEGEN_DIRECT VICTORY_NR"
-+      # Only with VICTORY_VR_FRAMEGEN=1, where it is installed and FSR 4 is on (it works on
-+      # FSR's frames). Off otherwise: the headset takes about 23 pictures a second whatever
-+      # is presented, and with it a mod menu's picture is not shown right.
++      # Only with VICTORY_VR_FRAMEGEN=1 (where it is installed and FSR 4 is on): in the headset
++      # it flickered and gave no smoother picture, and it is not wanted.
 +      if [ "${VICTORY_VR_FRAMEGEN:-0}" = 1 ]; then
 +        if [ -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ] && [ -n "${VICTORY_FSR:-}" ]; then
 +          export VICTORY_FIDELITYFX_FRAMEGEN=1 VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1
@@ -12613,13 +14038,23 @@ index f8adb10..b2ea867 100755
 +          echo "VR: no frame generation (it needs FSR 4 on, VICTORY_FSR, and ./setup.sh fsr4)."
 +        fi
 +      fi
++      # VICTORY_VR_MAKO=1 (0.1.1, being built): MAKO stays on in VR, with the layer of
++      # tools/vr-layer under it, which sees every picture MAKO puts out.
++      if [ "${VICTORY_VR_MAKO:-0}" = 1 ] && [ -f "$root/tools/vr-layer/libvictory-vr-layer.so" ]; then
++        vr_off=${vr_off/VICTORY_MAKO /}
++        export VK_INSTANCE_LAYERS="VK_LAYER_VICTORY_vr${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}"
++        export VK_LAYER_PATH="$root/tools/vr-layer${VK_LAYER_PATH:+:$VK_LAYER_PATH}"
++        export VICTORY_VR_LAYER_LOG="${VICTORY_VR_LAYER_LOG:-$state/vr-layer.log}"
++        : > "$VICTORY_VR_LAYER_LOG"
++        echo "VR: MAKO stays on for this run, with the layer under it (log: $VICTORY_VR_LAYER_LOG)."
++      fi
 +      for off in $vr_off; do
 +        if [ -n "${!off:-}" ] && [ "${!off}" != 0 ]; then echo "VR is on: $off is off for this run."; fi
 +        unset "$off"
 +      done
 +      # The interface stays on a plane of its own where the title has one (the session draws
 +      # it around the middle of the picture); the flat picture is a copy and takes none.
-+      if [ "${VICTORY_VR_3D:-}" = 0 ]; then export VICTORY_UI_PLANE=0; fi
++      # (With one flat picture too, VICTORY_VR_3D=0: it goes through the same passes.)
 +      echo "VR: on (VICTORY_VR=1). The picture also goes to the headset; the head turns the camera."
 +    else
 +      unset VICTORY_VR
@@ -12631,7 +14066,7 @@ index f8adb10..b2ea867 100755
  # Hardware ray tracing (DXR 1.1) is the default RT path; VICTORY_HW_RT=0 falls
  # back to software RT, and GPUs lacking DXR 1.1 fall back automatically inside victory.exe.
  if [ "${VICTORY_HW_RT:-1}" != 0 ]; then
-@@ -213,7 +286,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -213,7 +308,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
    if [ "${BENCH_USE_CONF:-0}" != 1 ]; then
      unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
        VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
@@ -12641,7 +14076,7 @@ index f8adb10..b2ea867 100755
      if [ "$bench_profile" = buildwatch ]; then
        export CONSOLE=series-x VICTORY_FSR=quality VICTORY_OUTPUT=2560x1440 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
      else
-@@ -242,6 +316,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -242,6 +338,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
  fi
  source "$root/tools/ui-plane-default.sh"
  ui_plane_default "$mode" "$bench"
@@ -12741,7 +14176,7 @@ index f8adb10..b2ea867 100755
  if [ "${VICTORY_FIDELITYFX_FRAMEGEN:-}" = 1 ] && [ "$mode" = play ] && [ ! -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ]; then
    stop "frame generation is not installed" "Run ./setup.sh fsr4 in $root, then start again. (Or take VICTORY_FIDELITYFX_FRAMEGEN out of run.conf.)"
  fi
-@@ -320,7 +487,22 @@ case "${STEAM_UID_MAP:-auto}" in
+@@ -320,7 +509,22 @@ case "${STEAM_UID_MAP:-auto}" in
      ;;
    *) echo "STEAM_UID_MAP must be auto, 0 or 1." >&2; exit 1;;
  esac
@@ -12765,12 +14200,283 @@ index f8adb10..b2ea867 100755
    unshare "$uid_map" --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
  code=$?
  if [ "$code" -eq 53 ]; then
+diff --git a/tools/vr-layer/VkLayer_VICTORY_vr.json b/tools/vr-layer/VkLayer_VICTORY_vr.json
+new file mode 100644
+index 0000000..2e3b52a
+--- /dev/null
++++ b/tools/vr-layer/VkLayer_VICTORY_vr.json
+@@ -0,0 +1,11 @@
++{
++  "file_format_version": "1.2.0",
++  "layer": {
++    "name": "VK_LAYER_VICTORY_vr",
++    "type": "GLOBAL",
++    "library_path": "./libvictory-vr-layer.so",
++    "api_version": "1.3.0",
++    "implementation_version": "1",
++    "description": "Sees every picture presented under a frame generator, for the headset"
++  }
++}
+diff --git a/tools/vr-layer/build.sh b/tools/vr-layer/build.sh
+new file mode 100755
+index 0000000..cf2a724
+--- /dev/null
++++ b/tools/vr-layer/build.sh
+@@ -0,0 +1,3 @@
++#!/usr/bin/env bash
++# Builds the layer that sits under MAKO (see layer.c).
++cd "$(dirname "$0")" && gcc -O2 -fPIC -shared -Wall -o libvictory-vr-layer.so layer.c -lpthread
+diff --git a/tools/vr-layer/layer.c b/tools/vr-layer/layer.c
+new file mode 100644
+index 0000000..106eaa9
+--- /dev/null
++++ b/tools/vr-layer/layer.c
+@@ -0,0 +1,141 @@
++// A Vulkan layer that sits under a frame generator (MAKO) and sees every
++// picture that reaches the window's swap chain, generated ones included.
++// First step: it only counts them, once a second, into the file named by
++// VICTORY_VR_LAYER_LOG.
++#define _GNU_SOURCE
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <stdarg.h>
++#include <vulkan/vk_layer.h>
++#include <vulkan/vulkan.h>
++
++#define MAX 16
++static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++static struct { void *key; PFN_vkGetInstanceProcAddr next; VkInstance instance; } instances[MAX];
++static struct {
++    void *key; PFN_vkGetDeviceProcAddr next; VkDevice device;
++    PFN_vkQueuePresentKHR present; PFN_vkCreateSwapchainKHR create_swapchain;
++} devices[MAX];
++static unsigned presents, last_presents;
++static double last_said;
++
++static void *key_of(void *handle) { return *(void **)handle; }
++static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
++static void say(const char *format, ...) {
++    const char *path = getenv("VICTORY_VR_LAYER_LOG");
++    if (!path) return;
++    FILE *file = fopen(path, "a");
++    if (!file) return;
++    va_list arguments; va_start(arguments, format); vfprintf(file, format, arguments); va_end(arguments);
++    fputc('\n', file); fclose(file);
++}
++
++static VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *info,
++        const VkAllocationCallbacks *allocator, VkSwapchainKHR *swapchain) {
++    PFN_vkCreateSwapchainKHR next = NULL;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (devices[i].key == key_of(device)) next = devices[i].create_swapchain;
++    pthread_mutex_unlock(&lock);
++    VkResult result = next(device, info, allocator, swapchain);
++    say("swap chain: %ux%u format %d images at least %u present mode %d result %d",
++        info->imageExtent.width, info->imageExtent.height, info->imageFormat, info->minImageCount, info->presentMode, result);
++    return result;
++}
++
++static VKAPI_ATTR VkResult VKAPI_CALL layer_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *info) {
++    PFN_vkQueuePresentKHR next = NULL;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (devices[i].key == key_of(queue)) next = devices[i].present;
++    presents++;
++    double t = now();
++    if (t - last_said >= 1.0) {
++        say("presents a second: %.1f", (presents - last_presents) / (t - last_said));
++        last_said = t; last_presents = presents;
++    }
++    pthread_mutex_unlock(&lock);
++    return next(queue, info);
++}
++
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL layer_GetDeviceProcAddr(VkDevice device, const char *name);
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL layer_GetInstanceProcAddr(VkInstance instance, const char *name);
++
++static VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(const VkInstanceCreateInfo *info,
++        const VkAllocationCallbacks *allocator, VkInstance *instance) {
++    VkLayerInstanceCreateInfo *chain = (VkLayerInstanceCreateInfo *)info->pNext;
++    while (chain && !(chain->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO && chain->function == VK_LAYER_LINK_INFO))
++        chain = (VkLayerInstanceCreateInfo *)chain->pNext;
++    if (!chain) return VK_ERROR_INITIALIZATION_FAILED;
++    PFN_vkGetInstanceProcAddr next = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
++    chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;
++    PFN_vkCreateInstance create = (PFN_vkCreateInstance)next(VK_NULL_HANDLE, "vkCreateInstance");
++    VkResult result = create(info, allocator, instance);
++    if (result != VK_SUCCESS) return result;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (!instances[i].key) {
++        instances[i].key = key_of(*instance); instances[i].next = next; instances[i].instance = *instance; break;
++    }
++    pthread_mutex_unlock(&lock);
++    say("instance made (the layer is in the chain)");
++    return result;
++}
++
++static VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo *info,
++        const VkAllocationCallbacks *allocator, VkDevice *device) {
++    VkLayerDeviceCreateInfo *chain = (VkLayerDeviceCreateInfo *)info->pNext;
++    while (chain && !(chain->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && chain->function == VK_LAYER_LINK_INFO))
++        chain = (VkLayerDeviceCreateInfo *)chain->pNext;
++    if (!chain) return VK_ERROR_INITIALIZATION_FAILED;
++    PFN_vkGetInstanceProcAddr next_instance = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
++    PFN_vkGetDeviceProcAddr next = chain->u.pLayerInfo->pfnNextGetDeviceProcAddr;
++    chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;
++    PFN_vkCreateDevice create = (PFN_vkCreateDevice)next_instance(VK_NULL_HANDLE, "vkCreateDevice");
++    VkResult result = create(physical, info, allocator, device);
++    if (result != VK_SUCCESS) return result;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (!devices[i].key) {
++        devices[i].key = key_of(*device); devices[i].next = next; devices[i].device = *device;
++        devices[i].present = (PFN_vkQueuePresentKHR)next(*device, "vkQueuePresentKHR");
++        devices[i].create_swapchain = (PFN_vkCreateSwapchainKHR)next(*device, "vkCreateSwapchainKHR");
++        break;
++    }
++    pthread_mutex_unlock(&lock);
++    say("device made");
++    return result;
++}
++
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL layer_GetDeviceProcAddr(VkDevice device, const char *name) {
++    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)layer_GetDeviceProcAddr;
++    if (!strcmp(name, "vkQueuePresentKHR")) return (PFN_vkVoidFunction)layer_QueuePresentKHR;
++    if (!strcmp(name, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)layer_CreateSwapchainKHR;
++    PFN_vkGetDeviceProcAddr next = NULL;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (devices[i].key == key_of(device)) next = devices[i].next;
++    pthread_mutex_unlock(&lock);
++    return next ? next(device, name) : NULL;
++}
++
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL layer_GetInstanceProcAddr(VkInstance instance, const char *name) {
++    if (!strcmp(name, "vkGetInstanceProcAddr")) return (PFN_vkVoidFunction)layer_GetInstanceProcAddr;
++    if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunction)layer_CreateInstance;
++    if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunction)layer_CreateDevice;
++    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)layer_GetDeviceProcAddr;
++    if (!strcmp(name, "vkQueuePresentKHR")) return (PFN_vkVoidFunction)layer_QueuePresentKHR;
++    if (!strcmp(name, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunction)layer_CreateSwapchainKHR;
++    if (!instance) return NULL;
++    PFN_vkGetInstanceProcAddr next = NULL;
++    pthread_mutex_lock(&lock);
++    for (int i = 0; i < MAX; i++) if (instances[i].key == key_of(instance)) next = instances[i].next;
++    pthread_mutex_unlock(&lock);
++    return next ? next(instance, name) : NULL;
++}
++
++__attribute__((visibility("default"))) VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *version) {
++    if (version->loaderLayerInterfaceVersion > 2) version->loaderLayerInterfaceVersion = 2;
++    version->pfnGetInstanceProcAddr = layer_GetInstanceProcAddr;
++    version->pfnGetDeviceProcAddr = layer_GetDeviceProcAddr;
++    version->pfnGetPhysicalDeviceProcAddr = NULL;
++    return VK_SUCCESS;
++}
+diff --git a/tools/vr-layer/libvictory-vr-layer.so b/tools/vr-layer/libvictory-vr-layer.so
+new file mode 100755
+index 0000000000000000000000000000000000000000..5c3c8ec632dbad02fd6ed881abf3214acc650995
+GIT binary patch
+literal 12672
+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
+BzOw)T
+
+literal 0
+HcmV?d00001
+
 diff --git a/tools/vr-test.sh b/tools/vr-test.sh
 new file mode 100755
-index 0000000..3b520f0
+index 0000000..a40e01b
 --- /dev/null
 +++ b/tools/vr-test.sh
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,60 @@
 +#!/usr/bin/env bash
 +# An unattended VR test run: starts the diagnostics build with stand-in hands
 +# (VICTORY_VR_TEST=1, no headset needed), presses A at the start screen, saves
@@ -12786,6 +14492,8 @@ index 0000000..3b520f0
 +#   VICTORY_VR_TEST_CROUCH=1      crouch and stand every four seconds
 +#   VICTORY_VR_TEST_GUN=<hash>    give the player that weapon (7f0243fe: pistol)
 +#   VICTORY_BENCH_ROUTE=downtown  the benchmark's route (ends up in a car)
++#   VR_TEST_HEADSET=0 (before the command) keeps the run out of the headset (it is shown in
++#     the headset by default, with the window showing the headset's left eye)
 +#   VR_TEST_MENYOO=1 (before the command) loads the mod menu; VICTORY_VR_TEST_MODMENU=1 opens it
 +set -u
 +root=$(cd "$(dirname "$0")/.." && pwd)
@@ -12804,7 +14512,7 @@ index 0000000..3b520f0
 +: > "$log"
 +# What a test changes in a menu goes into a copy of the settings, never into run.conf.
 +cp -f "$root/run.conf" "$out/run.conf" 2>/dev/null || : > "$out/run.conf"
-+(cd "$root" && EXE="$exe" VR_TEST_MENYOO="${VR_TEST_MENYOO:-0}" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_VR_SHARP=0 VICTORY_VR_FRAMEGEN=0 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO="${VR_TEST_MENYOO:-0}" \
++(cd "$root" && EXE="$exe" VR_TEST_MENYOO="${VR_TEST_MENYOO:-0}" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_VR_TEST_HEADSET="${VR_TEST_HEADSET:-1}" VICTORY_VR_MIRROR="${VR_TEST_HEADSET:-1}" VICTORY_VR_SHARP=0 VICTORY_VR_FRAMEGEN=0 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO="${VR_TEST_MENYOO:-0}" \
 +  VICTORY_CAPTURE="Z:${out//\//\\}" "$@" > "$log" 2>&1 &)
 +# In play once the camera has found the player's skeleton.
 +for _ in $(seq 1 150); do
