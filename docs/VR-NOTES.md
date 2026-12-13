@@ -383,3 +383,12 @@ an instance of the game runs.
   VICTORY_VR_TEST_EVERY=60` presses F7 twelve seconds into play; Menyoo's log says its open menu was drawn, and
   the headset's test picture has its main menu in the middle of each eye. An earlier picture of an open menu was
   the user opening it by hand in the test's window; a test run needs nobody at that window.
+- In the headset the mod menu still took nothing from the controllers (it was opened with an Xbox pad). The
+  session's log has A and X from the controllers and no shortcut: buttons given through XInput's `XInputGetState`
+  do not move Menyoo 4.1.0 (in test runs neither, with 0x0202 given). Its keys do. Now the controllers are its
+  keyboard: A and X held three seconds press F7 and switch `MOD_MENU` on; while it is on (or the right stick is
+  held pressed in) either stick is numpad 8/2/4/6, A numpad 5, B numpad 0, and the title's pad gets nothing; a
+  trigger pulled switches it off.
+- `VICTORY_VR_TEST_MODMENU=1` now feeds a stand-in `vr::Pad` through the same code as a real one (A and X held,
+  the stick down three times, A): Menyoo's log has its menu opened, and the headset's test picture shows its
+  Vehicle page (the fourth row, selected) in the middle of each eye, at 4K.

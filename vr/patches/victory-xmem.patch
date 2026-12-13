@@ -6117,7 +6117,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..2ad0209 100644
+index fb24983..b7baede 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -6188,7 +6188,7 @@ index fb24983..2ad0209 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,354 @@ mod host {
+@@ -2301,8 +2307,403 @@ mod host {
          }
      }
  
@@ -6234,15 +6234,17 @@ index fb24983..2ad0209 100644
 +                ..PadState::default()
 +            });
 +        }
-+        // `VICTORY_VR_TEST_MODMENU=1` (a test run): the mod menu's shortcut
-+        // (the right shoulder with D-pad down) is held for a moment at the
-+        // twelfth second, so the menu opens and stays open.
++        // `VICTORY_VR_TEST_MODMENU=1` (a test run): stand-in controllers do
++        // what a player does, through the same steps as real ones: twelve
++        // seconds into play A and X are held for three and a half seconds
++        // (the mod menu's shortcut), then the left stick is pushed down
++        // three times and A is pressed.
 +        static TEST_MODMENU: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 +            std::env::var_os("VICTORY_VR_TEST_MODMENU").is_some_and(|v| v == "1")
 +        });
-+        if *TEST_MODMENU {
-+            // Counted from when the title is in play.
-+            static BEGAN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
++        let test_pad = TEST_MODMENU.then(|| {
++            static BEGAN: std::sync::Mutex<Option<std::time::Instant>> =
++                std::sync::Mutex::new(None);
 +            let t = crate::vrcam::following()
 +                .then(|| {
 +                    BEGAN
@@ -6253,14 +6255,16 @@ index fb24983..2ad0209 100644
 +                        .as_millis()
 +                })
 +                .unwrap_or(0);
-+            let press = (12_000..12_200).contains(&t);
-+            static SAID: std::sync::Once = std::sync::Once::new();
-+            if press {
-+                SAID.call_once(|| tracing::info!("vr: (test) the mod menu's shortcut is pressed"));
++            let within = |from: u128, to: u128| (from..to).contains(&t);
++            let hold = within(12_000, 15_500);
++            let down = within(18_000, 18_200) || within(19_000, 19_200) || within(20_000, 20_200);
++            victory_gpu::vr::Pad {
++                a: hold || within(22_000, 22_200),
++                x: hold,
++                left_stick: [0.0, if down { -1.0 } else { 0.0 }],
++                ..Default::default()
 +            }
-+            mod_menu_key(press);
-+            return Some(PadState::default());
-+        }
++        });
 +        if let Some(fire) = *TEST_AIM {
 +            crate::vrguns::set_aiming(true);
 +            static BEGAN: std::sync::LazyLock<std::time::Instant> =
@@ -6289,7 +6293,7 @@ index fb24983..2ad0209 100644
 +        // A weapon just drawn is aimed for a moment by itself, which shows
 +        // how the title holds it to fire (`vrguns::aim_pulse`).
 +        let pulse = crate::vrguns::aim_pulse() || crate::vrguns::test_draw();
-+        let Some(vr) = victory_gpu::vr::pad() else {
++        let Some(vr) = test_pad.or_else(victory_gpu::vr::pad) else {
 +            crate::vrguns::set_aiming(pulse);
 +            return pulse.then(|| PadState {
 +                left_trigger: 1.0,
@@ -6334,17 +6338,49 @@ index fb24983..2ad0209 100644
 +                (true, Some((since, false))) if since.elapsed().as_millis() >= 3000 => {
 +                    held.0 = Some((since, true));
 +                    held.1 = Some(now + std::time::Duration::from_millis(150));
-+                    tracing::info!("vr: A and X were held: the mod menu's shortcut is pressed");
++                    let works = !MOD_MENU.fetch_xor(true, Ordering::Relaxed);
++                    tracing::info!(
++                        controllers_work_the_mod_menu = works,
++                        "vr: A and X were held: the mod menu's shortcut is pressed"
++                    );
 +                }
 +                (false, Some(_)) => held.0 = None,
 +                _ => {}
 +            }
 +            held.1.is_some_and(|until| now < until)
 +        };
-+        mod_menu_key(chord);
-+        let stick_pad = vr.right_stick_click;
++        key(KEY_OPEN, chord);
++        // A trigger pulled gives the controllers back to the title (the mod
++        // menu may have been closed from inside it).
++        if (vr.left_trigger > 0.5 || vr.right_trigger > 0.5)
++            && MOD_MENU.swap(false, Ordering::Relaxed)
++        {
++            tracing::info!("vr: a trigger was pulled: the controllers are the title's again");
++        }
++        // While they work the mod menu (or the right stick is held pressed
++        // in, for a mod menu opened some other way): the left stick moves
++        // through it, A selects, B goes back.
++        let in_mod_menu = MOD_MENU.load(Ordering::Relaxed) || vr.right_stick_click;
++        let stick = if vr.left_stick[0].abs() > vr.right_stick[0].abs()
++            || vr.left_stick[1].abs() > vr.right_stick[1].abs()
++        {
++            vr.left_stick
++        } else if MOD_MENU.load(Ordering::Relaxed) {
++            vr.right_stick
++        } else {
++            vr.left_stick
++        };
++        key(KEY_UP, in_mod_menu && stick[1] > 0.6);
++        key(KEY_DOWN, in_mod_menu && stick[1] < -0.6);
++        key(KEY_LEFT, in_mod_menu && stick[0] < -0.6);
++        key(KEY_RIGHT, in_mod_menu && stick[0] > 0.6);
++        key(KEY_SELECT, in_mod_menu && vr.a && !both);
++        key(KEY_BACK, in_mod_menu && vr.b);
++        if in_mod_menu {
++            return Some(PadState::default());
++        }
 +        let grip_pad = vr.right_grip > 0.5 && !armed;
-+        let dpad = grip_pad || stick_pad;
++        let dpad = grip_pad;
 +        let buttons = [
 +            (vr.a && !dpad && !both, A),
 +            (vr.b && !dpad, B),
@@ -6390,25 +6426,38 @@ index fb24983..2ad0209 100644
 +        })
 +    }
 +
-+    /// Holds or lets go the mod menu's own keyboard key (F7, Menyoo's
-+    /// default) as the keyboard would: its pad chord differs between its
-+    /// versions and did not answer, its key does. Done once for each change.
-+    fn mod_menu_key(down: bool) {
++    /// The mod menu's keyboard keys (Menyoo's defaults): its pad chord
++    /// differs between its versions and buttons given it through XInput did
++    /// not move it, its keys do.
++    const KEY_OPEN: u8 = 0x76; // F7
++    const KEY_UP: u8 = 0x68; // numpad 8
++    const KEY_DOWN: u8 = 0x62; // numpad 2
++    const KEY_LEFT: u8 = 0x64; // numpad 4
++    const KEY_RIGHT: u8 = 0x66; // numpad 6
++    const KEY_SELECT: u8 = 0x65; // numpad 5
++    const KEY_BACK: u8 = 0x60; // numpad 0
++
++    /// Holds or lets go a key as the keyboard would, once for each change.
++    fn key(vk: u8, down: bool) {
 +        #[link(name = "user32")]
 +        unsafe extern "system" {
 +            fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
 +        }
-+        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-+        if HELD.swap(down, Ordering::Relaxed) != down {
-+            const VK_F7: u8 = 0x76;
-+            const KEY_UP: u32 = 0x2;
++        static HELD: [std::sync::atomic::AtomicBool; 256] =
++            [const { std::sync::atomic::AtomicBool::new(false) }; 256];
++        if HELD[usize::from(vk)].swap(down, Ordering::Relaxed) != down {
 +            // SAFETY: a plain key event for this session's input queue.
-+            unsafe { keybd_event(VK_F7, 0x41, if down { 0 } else { KEY_UP }, 0) };
-+            if down {
++            unsafe { keybd_event(vk, 0, if down { 0 } else { 0x2 }, 0) };
++            if down && vk == KEY_OPEN {
 +                tracing::info!("vr: the mod menu's key (F7) is pressed");
 +            }
 +        }
 +    }
++
++    /// The controllers work the mod menu (their sticks and buttons are its
++    /// keys, and the title gets nothing): from its shortcut until it is
++    /// pressed again or a trigger is pulled.
++    static MOD_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 +
 +    static XINPUT_ORIGINAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 +
@@ -6543,7 +6592,7 @@ index fb24983..2ad0209 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2663,24 @@ mod host {
+@@ -2311,13 +2712,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6571,7 +6620,7 @@ index fb24983..2ad0209 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2955,10 @@ mod host {
+@@ -2592,7 +3004,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -12146,7 +12195,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..bdb07a6 100644
+index cd346d4..74dfdc2 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -12256,7 +12305,7 @@ index cd346d4..bdb07a6 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,237 @@ VICTORY_LOG=info
+@@ -518,6 +611,241 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12474,8 +12523,12 @@ index cd346d4..bdb07a6 100644
 +
 +# Load the Menyoo mod menu in VR too (needs VICTORY_MENYOO set, as without VR).
 +# In the headset: hold A and X together for three seconds to open or close
-+# it (this presses its keyboard key, F7); hold the right stick pressed in and use the left stick to move through
-+# it, A to select, B to go back. Applies at the next start.
++# it. While it is open the controllers work it and not the game: either
++# stick moves through it, A selects, B goes back. Pull a trigger to get the
++# controllers back for the game (after closing it from inside with B). A mod
++# menu opened some other way: hold the right stick pressed in and use the
++# left stick, A and B. (These press its keyboard keys: F7 and the numpad.)
++# Applies at the next start.
 +# label: VR mod menu (Menyoo)
 +VICTORY_VR_MENYOO=1
 +
