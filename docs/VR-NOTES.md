@@ -268,3 +268,17 @@ an instance of the game runs.
 - Writing the magazine's bones in the weapon's pose when its matrix is set does not move what is drawn, and
   those runs were black for most of their frames.
 - The reload is B on the pad.
+
+## The magazine in the hand: three dead ends (2026-12-13)
+
+- The pose write: no effect on what is drawn (above).
+- The writers of the magazine's transform in the pose buffer the skinned skeleton names (`vrwatch`): inside
+  `0x4da4e20` (`(skeleton-like, bone)`, about 300 000 calls a second) and `0x4da5670` (about 1 500). Hooked, neither
+  was ever given the skinned skeleton, anything with its pose as first word, anything pointing back into the weapon,
+  or anything with the weapon's count of slots: the writes seen come from other skeletons through the same memory
+  (they also land at other offsets in it), which is scratch space. Hooks on these are costly and were taken out.
+- During the title's reload two more entities have their matrix set by the weapon (`0x11d0a0`): one at the
+  magazine's bone to within 2 mm, one about 20 cm below and behind (the title's left hand). Set 25 cm above the
+  weapon instead, nothing showed there: they are not what is drawn as the magazine.
+- Not tried: the weapon's render data itself, a reader trace (the tracer only catches writes), spawning a magazine
+  prop of our own.
