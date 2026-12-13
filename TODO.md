@@ -30,7 +30,9 @@ it on.
 - [ ] The grip takes about half a second to settle when a weapon is first drawn
 - [ ] The gun's grip is verified with the pistol only; other weapons hold differently
 - [ ] Some guns do not work from the weapon wheel; which ones is not known yet
-- [ ] Two-handed grip is in: bring the left hand to the gun and it takes the support place the game's own animation uses for that gun, and the barrel points from the right hand to the left; move it away and the gun is one-handed again. Checked with a pistol and an assault rifle in test runs, unconfirmed in the headset; the support place is only known once the game has aimed that gun once
+- [ ] Two-handed grip: squeeze the left grip by the gun to take hold, release to let go. The left hand's place and both hands' finger poses come from the game's own aiming hold, and are only known once the game has really aimed that gun (hold the left trigger for a second). The brief automatic aim on drawing a gun is meant to do that for you but did not reliably make the game aim in test runs
+- [ ] Until the game has aimed a gun: the fingers stay as the game carries it and the left hand holds where it grabbed
+- [ ] Hand placement is checked by eye in test pictures with one rifle and one pistol only
 - [ ] Dual wielding: not possible yet. Asked to carry a second handgun at the left-hand attach point, the game holsters it (attach point 2). It needs a way to make the game hold and fire a second weapon, or the holstered gun drawn in the left hand with its own firing
 - [ ] Left-hand weapons (the left attach point is inferred, never seen in use)
 - [ ] Bullets from the muzzle: shots go where the game's camera is steered to (the barrel's line at 25 m) and do not yet start at the muzzle

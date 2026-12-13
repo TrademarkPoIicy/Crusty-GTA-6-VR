@@ -5852,7 +5852,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..9b2da3e 100644
+index fb24983..dd2053f 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -5923,7 +5923,7 @@ index fb24983..9b2da3e 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,265 @@ mod host {
+@@ -2301,8 +2307,279 @@ mod host {
          }
      }
  
@@ -5970,7 +5970,7 @@ index fb24983..9b2da3e 100644
 +            });
 +        }
 +        if let Some(fire) = *TEST_AIM {
-+            crate::vrguns::AIMING.store(true, Ordering::Relaxed);
++            crate::vrguns::set_aiming(true);
 +            static BEGAN: std::sync::LazyLock<std::time::Instant> =
 +                std::sync::LazyLock::new(std::time::Instant::now);
 +            // `VICTORY_VR_TEST_WALK=1`: the left stick is pushed ahead too.
@@ -5992,8 +5992,17 @@ index fb24983..9b2da3e 100644
 +                ..PadState::default()
 +            });
 +        }
-+        let vr = victory_gpu::vr::pad()?;
-+        crate::vrguns::AIMING.store(vr.left_trigger > 0.5, Ordering::Relaxed);
++        // A weapon just drawn is aimed for a moment by itself, which shows
++        // how the title holds it to fire (`vrguns::aim_pulse`).
++        let pulse = crate::vrguns::aim_pulse() || crate::vrguns::test_draw();
++        let Some(vr) = victory_gpu::vr::pad() else {
++            crate::vrguns::set_aiming(pulse);
++            return pulse.then(|| PadState {
++                left_trigger: 1.0,
++                ..PadState::default()
++            });
++        };
++        crate::vrguns::set_aiming(vr.left_trigger > 0.5 || pulse);
 +        // While the settings menu is open the controllers work it
 +        // (`victory_gpu::vr::menu_keys`), not the title.
 +        if victory_core::menu::is_open() {
@@ -6035,7 +6044,12 @@ index fb24983..9b2da3e 100644
 +            (vr.y && !dpad, Y),
 +            // With the right grip it opens the settings menu instead.
 +            (vr.menu && !dpad, MENU),
-+            (vr.left_grip > 0.5, LEFT_SHOULDER),
++            // By the right hand's weapon the left grip takes hold of it
++            // (two hands on one gun) and is not the weapon wheel's button.
++            (
++                vr.left_grip > 0.5 && !crate::vrhands::left_hand_at_gun(),
++                LEFT_SHOULDER,
++            ),
 +            (vr.right_grip > 0.5, RIGHT_SHOULDER),
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
@@ -6057,7 +6071,7 @@ index fb24983..9b2da3e 100644
 +                .iter()
 +                .filter(|(down, _)| *down)
 +                .fold(0, |all, (_, bit)| all | bit),
-+            left_trigger: vr.left_trigger,
++            left_trigger: if pulse { 1.0 } else { vr.left_trigger },
 +            right_trigger: vr.right_trigger,
 +            left_x: if dpad { 0.0 } else { vr.left_stick[0] },
 +            left_y: if dpad { 0.0 } else { vr.left_stick[1] },
@@ -6189,7 +6203,7 @@ index fb24983..9b2da3e 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2574,24 @@ mod host {
+@@ -2311,13 +2588,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6217,7 +6231,7 @@ index fb24983..9b2da3e 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2866,10 @@ mod host {
+@@ -2592,7 +2880,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -7569,10 +7583,10 @@ index 0000000..8f150d3
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..4fe8e5a
+index 0000000..4977928
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,890 @@
+@@ -0,0 +1,1028 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7612,9 +7626,18 @@ index 0000000..4fe8e5a
 +}
 +struct Held {
 +    object: usize,
++    /// The ways it was seen carried.
 +    holds: Vec<Hold>,
-+    /// The one seen most.
++    /// The way the title holds it once its aim has come to rest: the firing
++    /// grip. And for telling that it rests: the last way seen while aiming,
++    /// and for how many sights in a row it has stayed the same.
++    aimed: Option<(Quat, Vec3)>,
++    last: (Quat, Vec3),
++    still: u32,
++    /// The grip: the firing one once it is known, else the way seen most.
 +    grip: (Quat, Vec3),
++    /// When this weapon was first seen in the hand, and last.
++    first: std::time::Instant,
 +    at: std::time::Instant,
 +}
 +static LIE: Mutex<[Option<Held>; 2]> = Mutex::new([None, None]);
@@ -7653,39 +7676,75 @@ index 0000000..4fe8e5a
 +        kept[hand] = Some(Held {
 +            object,
 +            holds: Vec::new(),
++            aimed: None,
++            last: (lie, place),
++            still: 0,
 +            grip: (lie, place),
++            first: now,
 +            at: now,
 +        });
 +    }
 +    let held = kept[hand].as_mut().expect("just made");
 +    held.at = now;
++    // The way the title holds the weapon once its aim has come to rest is
++    // the firing grip: once that was seen, only that counts. Until then the
++    // weapon is held as the title carries it.
++    if aim_settled() {
++        let between = held.last.0.inverse().after(lie).normalized();
++        let degrees = (2.0 * between.w.abs().min(1.0).acos()).to_degrees();
++        let rests = degrees < 0.25 && (place - held.last.1).length() < 0.0008;
++        held.still = if rests { held.still + 1 } else { 0 };
++        held.last = (lie, place);
++        // Taken once (a shot's recoil comes to rest a little differently
++        // each time, and the grip must not follow that); taken anew only
++        // from an aim held still for about two seconds.
++        if (held.aimed.is_none() && held.still >= 25) || held.still == 150 {
++            if held.aimed.is_none() {
++                tracing::info!(
++                    hand,
++                    weapon_from_hand = ?[place.x, place.y, place.z],
++                    "vr: guns: the firing grip of the weapon in the hand is known"
++                );
++            }
++            held.aimed = Some((lie, place));
++            held.grip = (lie, place);
++            if hand == 1 {
++                *AIM_RESTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
++            }
++        }
++        return held.grip;
++    }
++    held.still = 0;
++    if held.aimed.is_some() {
++        return held.grip;
++    }
++    let holds = &mut held.holds;
 +    let same = |hold: &Hold| {
 +        let between = hold.lie.inverse().after(lie).normalized();
 +        let degrees = (2.0 * between.w.abs().min(1.0).acos()).to_degrees();
 +        degrees < 4.0 && (place - hold.place).length() < 0.015
 +    };
-+    match held.holds.iter_mut().find(|hold| same(hold)) {
-+        // Counted up to a few seconds' worth, so another stance held for
-+        // long does become the grip.
++    match holds.iter_mut().find(|hold| same(hold)) {
++        // Counted up to a few seconds' worth, so another way held for long
++        // does become the grip.
 +        Some(hold) => hold.seen = (hold.seen + 1).min(2000),
 +        None => {
 +            // The least seen makes room.
-+            if held.holds.len() >= 8
-+                && let Some(least) = (0..held.holds.len()).min_by_key(|&i| held.holds[i].seen)
++            if holds.len() >= 8
++                && let Some(least) = (0..holds.len()).min_by_key(|&i| holds[i].seen)
 +            {
-+                held.holds.swap_remove(least);
++                holds.swap_remove(least);
 +            }
-+            held.holds.push(Hold {
++            holds.push(Hold {
 +                lie,
 +                place,
 +                seen: 1,
 +            });
 +        }
 +    }
-+    if let Some(most) = held.holds.iter().max_by_key(|hold| hold.seen) {
++    if let Some(most) = holds.iter().max_by_key(|hold| hold.seen) {
 +        // Kept until another way is clearly seen more.
-+        let current = held
-+            .holds
++        let current = holds
 +            .iter()
 +            .find(|hold| hold.lie == held.grip.0 && hold.place == held.grip.1)
 +            .map_or(0, |hold| hold.seen);
@@ -7694,6 +7753,92 @@ index 0000000..4fe8e5a
 +        }
 +    }
 +    held.grip
++}
++
++/// When the title's aim of the right hand's weapon was last seen at rest.
++static AIM_RESTS: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++
++/// Whether the title holds the right hand's weapon in its aim at rest right
++/// now: the pose its fingers and its other hand are learned from.
++pub(crate) fn aim_rests() -> bool {
++    (*AIM_RESTS.lock().unwrap_or_else(|e| e.into_inner()))
++        .is_some_and(|at| at.elapsed().as_millis() < 60)
++}
++
++/// Since when the player holds the aim (the left trigger), while they do.
++static AIM_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++
++/// Says whether the aim is held now (the left trigger, or the short aim a
++/// newly drawn weapon is given, [`aim_pulse`]).
++pub(crate) fn set_aiming(on: bool) {
++    AIMING.store(on, Ordering::Relaxed);
++    let mut since = AIM_SINCE.lock().unwrap_or_else(|e| e.into_inner());
++    match (on, *since) {
++        (true, None) => *since = Some(std::time::Instant::now()),
++        (false, Some(_)) => *since = None,
++        _ => {}
++    }
++}
++
++/// Whether the title has aimed for long enough to be in its aiming pose
++/// (its animation takes a moment to get there).
++pub(crate) fn aim_settled() -> bool {
++    (*AIM_SINCE.lock().unwrap_or_else(|e| e.into_inner()))
++        .is_some_and(|since| since.elapsed().as_millis() >= 700)
++}
++
++/// Whether the weapon just drawn into the right hand is to be aimed for a
++/// moment by itself: the title's aiming pose shows how the weapon is held to
++/// fire (the grip, the fingers, the left hand's place), and that is not
++/// known for a weapon the title has only carried.
++pub(crate) fn aim_pulse() -> bool {
++    let object = CARRIED[1].load(Ordering::Relaxed);
++    if object == 0 {
++        return false;
++    }
++    let kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
++    let pulse = kept[1].as_ref().is_some_and(|held| {
++        // Until one way of holding it was seen for long enough to be the
++        // pose the title's aim comes to rest in.
++        // Until the firing grip is known, and a while longer for the left
++        // hand to come to the weapon (a long gun's aim takes that long).
++        let since = held.first.elapsed().as_millis();
++        held.object == object
++            && (150..3500).contains(&since)
++            && (held.aimed.is_none()
++                || (since < 3000
++                    && !SUPPORT
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .is_some_and(|(of, ..)| of == object)))
++    });
++    static WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++    if WAS.swap(pulse, Ordering::Relaxed) != pulse {
++        tracing::info!(
++            aiming = pulse,
++            firing_grip_known = kept[1].as_ref().is_some_and(|held| held.aimed.is_some()),
++            "vr: guns: the weapon just drawn is aimed for a moment, to see how it is held to fire"
++        );
++    }
++    pulse
++}
++
++/// A test run's weapon was taken a moment ago and is not in the hand yet:
++/// the aim is held until it is (the title draws a weapon it is to aim).
++pub(crate) fn test_draw() -> bool {
++    test_weapon().is_some()
++        && STEP.load(Ordering::Relaxed) == 2
++        && CARRIED[1].load(Ordering::Relaxed) == 0
++        && TAKEN
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .is_some_and(|at| at.elapsed().as_secs() < 6)
++}
++static TAKEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
++
++/// The weapon object in the right hand (0: none).
++pub(crate) fn in_right_hand() -> usize {
++    CARRIED[1].load(Ordering::Relaxed)
 +}
 +
 +/// Weapon matrices moved with a hand lately.
@@ -7907,37 +8052,29 @@ index 0000000..4fe8e5a
 +    // weapon while it aims it (seen from the weapon): the place the left
 +    // hand takes when both hands are on it.
 +    if which == 1
-+        && AIMING.load(Ordering::Relaxed)
++        && aim_rests()
 +        && let Some(left) = crate::vrhands::hand_now(0)
 +    {
 +        let (left_at, left_turned) = left.animated;
 +        let in_ped_weapon = ped.inverse().after(weapon).normalized();
-+        let off = left_at - in_ped(at - hand.origin);
-+        if off.length() < 0.6 {
-+            let now = (
-+                in_ped_weapon.inverse().after(left_turned).normalized(),
-+                in_ped_weapon.inverse().rotate(off),
-+            );
++        let off = in_ped_weapon
++            .inverse()
++            .rotate(left_at - in_ped(at - hand.origin));
++        // Only when the title's left hand is on the weapon: by its barrel's
++        // line, between a little behind its origin and its muzzle's end.
++        let axis = barrel_axis(1);
++        let along = off.dot(axis);
++        let beside = (off - axis * along).length();
++        if (-0.10..=0.75).contains(&along) && beside < 0.14 {
++            let lie = in_ped_weapon.inverse().after(left_turned).normalized();
 +            let mut support = SUPPORT.lock().unwrap_or_else(|e| e.into_inner());
-+            *support = Some(match *support {
-+                // Drawn slowly towards what is seen, so a shot's play does not shake it.
-+                Some((object, lie, place, _)) if object == entity => {
-+                    let between = lie.inverse().after(now.0).normalized();
-+                    let far = 2.0 * between.w.abs().min(1.0).acos() > 0.35
-+                        || (now.1 - place).length() > 0.08;
-+                    if far {
-+                        (entity, now.0, now.1, std::time::Instant::now())
-+                    } else {
-+                        (
-+                            entity,
-+                            lie,
-+                            place + (now.1 - place) * 0.05,
-+                            std::time::Instant::now(),
-+                        )
-+                    }
-+                }
-+                _ => (entity, now.0, now.1, std::time::Instant::now()),
-+            });
++            if !support.is_some_and(|(object, ..)| object == entity) {
++                tracing::info!(
++                    left_hand_from_weapon = ?[off.x, off.y, off.z],
++                    "vr: guns: the left hand's place on the weapon is known"
++                );
++            }
++            *support = Some((entity, lie, off, std::time::Instant::now()));
 +        }
 +    }
 +    // The weapon in the drawn hand by that grip.
@@ -8348,10 +8485,23 @@ index 0000000..4fe8e5a
 +        return;
 +    }
 +    if let Some(weapon) = test_weapon() {
++        // Counted from the first frame the player is there, in real time
++        // and in the title's (which runs slowly while it still loads; a
++        // weapon given then is lost).
++        static BEGAN: Mutex<Option<(std::time::Instant, u32)>> = Mutex::new(None);
++        let (began, clock_then) = *BEGAN
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .get_or_insert((std::time::Instant::now(), clock));
++        if STEP.load(Ordering::Relaxed) == 0
++            && (began.elapsed().as_secs() < 5 || clock.wrapping_sub(clock_then) < 2500)
++        {
++            ACTED.store(clock, Ordering::Relaxed);
++        }
 +        let since = clock.wrapping_sub(ACTED.load(Ordering::Relaxed));
 +        match STEP.load(Ordering::Relaxed) {
 +            // A few seconds into play, then again every few until it took.
-+            0 if since > 4000 => {
++            0 if since > 500 => {
 +                ACTED.store(clock, Ordering::Relaxed);
 +                give(base, ped, weapon);
 +                STEP.store(1, Ordering::Relaxed);
@@ -8360,6 +8510,8 @@ index 0000000..4fe8e5a
 +                ACTED.store(clock, Ordering::Relaxed);
 +                if equip(base, ped, weapon) {
 +                    STEP.store(2, Ordering::Relaxed);
++                    *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) =
++                        Some(std::time::Instant::now());
 +                    tracing::info!("vr: guns (test): the weapon is taken into the hand");
 +                } else if TRIES.fetch_add(1, Ordering::Relaxed) % 8 == 7 {
 +                    STEP.store(0, Ordering::Relaxed);
@@ -8465,10 +8617,10 @@ index 0000000..4fe8e5a
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..7498b13
+index 0000000..cd4c6cd
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,1139 @@
+@@ -0,0 +1,1276 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -8749,13 +8901,11 @@ index 0000000..7498b13
 +    static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 +    let t = BEGAN.elapsed().as_secs_f32() * std::f32::consts::TAU;
 +    let wave = Vec3::new(*WAVE * t.sin(), *WAVE * 0.5 * (2.0 * t).sin(), 0.0);
-+    // `VICTORY_VR_TEST_TWO_HANDS=1`: the left hand is held 30 cm ahead of the
-+    // right, a little up and to the left, as on a long gun's fore-end.
-+    static BOTH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-+        std::env::var_os("VICTORY_VR_TEST_TWO_HANDS").is_some_and(|v| v == "1")
-+    });
-+    if *BOTH {
-+        let right = Vec3::new(0.2, -0.3, -0.4) + wave;
++    // `VICTORY_VR_TEST_TWO_HANDS=1`: the right hand is held near the chest
++    // and the left 30 cm ahead of it, a little up and to the left, as on a
++    // long gun's fore-end (within the arm's reach).
++    if test_both() {
++        let right = Vec3::new(0.12, -0.26, -0.20) + wave;
 +        return [
 +            Some(Tracked {
 +                pos: right + Vec3::new(-0.03, 0.06, -0.30),
@@ -8798,16 +8948,40 @@ index 0000000..7498b13
 +/// Whether the left hand is on the weapon in the right (two hands on one weapon).
 +static SUPPORTED: AtomicBool = AtomicBool::new(false);
 +
-+/// Two hands on one weapon: with a weapon in the right hand and the left
-+/// hand on its barrel's line ahead of the right (within a hand's breadth of
-+/// it to take hold, a little more to keep it), the barrel points from the
-+/// right hand to the left, as a long gun held at its fore-end does, and
-+/// keeps the right controller's roll. The right aim is given so; the rest
-+/// is as it came.
++/// Whether the left hand is by the right hand's weapon, where its grip
++/// button takes hold of the weapon (and does not open the weapon wheel).
++static NEAR: AtomicBool = AtomicBool::new(false);
++/// Where the left hand took hold, seen from the weapon (its model's axes),
++/// for a weapon whose own support place is not known yet.
++static GRABBED: Mutex<Option<Vec3>> = Mutex::new(None);
++
++/// Whether the left hand is by the right hand's weapon or holds it: its
++/// grip button is then the hold on the weapon, not the title's shoulder button.
++pub(crate) fn left_hand_at_gun() -> bool {
++    NEAR.load(Ordering::Relaxed) || SUPPORTED.load(Ordering::Relaxed)
++}
++
++/// `VICTORY_VR_TEST_TWO_HANDS=1` (a test run): both stand-in hands are on
++/// the weapon, the left one's grip button held.
++fn test_both() -> bool {
++    static BOTH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_TWO_HANDS").is_some_and(|v| v == "1")
++    });
++    *BOTH
++}
++
++/// Two hands on one weapon, as in VR shooters: with a weapon in the right
++/// hand, the left hand's grip button takes hold of it when the hand is by
++/// the weapon (at the place the title's animation gives it, or on the
++/// barrel's line ahead of the right hand) and keeps hold for as long as it
++/// is squeezed. While it holds, the barrel points from the right hand to
++/// the left (with the right controller's roll) once the hands are a hand's
++/// length apart. The right aim is given so; the rest is as it came.
 +fn with_support(
 +    hands: [Option<Tracked>; 2],
 +    mut aims: [Option<Tracked>; 2],
 +) -> [Option<Tracked>; 2] {
++    let mut near = false;
 +    let on = (|| {
 +        if !crate::vrguns::armed()
 +            || victory_gpu::vr::setting("VICTORY_VR_TWO_HANDS", 1.0, 0.0..=1.0) < 0.5
@@ -8816,51 +8990,54 @@ index 0000000..7498b13
 +        }
 +        let (left, right, aim) = (hands[0]?, hands[1]?, aims[1]?);
 +        let barrel = aim.rot.rotate(Vec3::new(0.0, 0.0, -1.0));
++        let top = aim.rot.rotate(Vec3::new(0.0, 1.0, 0.0));
++        let side = top.cross(barrel);
 +        let reach = left.pos - right.pos;
 +        let along = reach.dot(barrel);
 +        let beside = (reach - barrel * along).length();
-+        let held = SUPPORTED.load(Ordering::Relaxed);
++        // The weapon's model axes: its barrel's, across it, and its top.
++        let axis = crate::vrguns::barrel_axis(1);
++        let up = Vec3::new(0.0, 0.0, 1.0);
 +        // The place the title's animation gives the left hand on this
 +        // weapon, as the head sees it (the weapon's origin is at the right
-+        // controller): reaching for that takes hold too.
++        // controller).
 +        let to_place = crate::vrguns::support_in_weapon().map(|(_, at)| {
-+            let axis = crate::vrguns::barrel_axis(1);
-+            let up = Vec3::new(0.0, 0.0, 1.0);
-+            let top = aim.rot.rotate(Vec3::new(0.0, 1.0, 0.0));
 +            let place = right.pos
 +                + barrel * at.dot(axis)
-+                + top.cross(barrel) * at.dot(up.cross(axis))
++                + side * at.dot(up.cross(axis))
 +                + top * at.dot(up);
 +            (left.pos - place).length()
 +        });
-+        let on = if held {
-+            (along > 0.08 && beside < 0.20 && reach.length() < 0.9)
-+                || to_place.is_some_and(|d| d < 0.22)
-+        } else {
-+            (along > 0.12 && beside < 0.10 && reach.length() < 0.9)
-+                || to_place.is_some_and(|d| d < 0.13)
-+        };
-+        if !on {
++        near = (along > 0.10 && beside < 0.12 && reach.length() < 0.9)
++            || to_place.is_some_and(|d| d < 0.16);
++        let squeezed = victory_gpu::vr::pad().map_or(test_both(), |pad| pad.left_grip > 0.5);
++        let held = SUPPORTED.load(Ordering::Relaxed);
++        if !squeezed || !(held || near) {
 +            return None;
++        }
++        if !held {
++            // Where it took hold, seen from the weapon.
++            *GRABBED.lock().unwrap_or_else(|e| e.into_inner()) =
++                Some(axis * along + up.cross(axis) * reach.dot(side) + up * reach.dot(top));
 +        }
 +        // Hands close together (a pistol's support hand) do not steer the
 +        // barrel: the line between them is too short to aim by.
-+        if along <= 0.12 {
++        if along <= 0.12 || reach.length() > 1.0 {
 +            return Some(aim);
 +        }
 +        // The headset's axes: x right, y up, -z ahead.
 +        let back = (reach * -1.0).normalized_or(Vec3::new(0.0, 0.0, 1.0));
-+        let up = aim.rot.rotate(Vec3::new(0.0, 1.0, 0.0));
-+        let side = up.cross(back).normalized_or(Vec3::new(1.0, 0.0, 0.0));
++        let side = top.cross(back).normalized_or(Vec3::new(1.0, 0.0, 0.0));
 +        Some(Tracked {
 +            pos: aim.pos,
 +            rot: Quat::from_axes(side, back.cross(side), back),
 +        })
 +    })();
++    NEAR.store(near, Ordering::Relaxed);
 +    if SUPPORTED.swap(on.is_some(), Ordering::Relaxed) != on.is_some() {
 +        tracing::info!(
 +            on = on.is_some(),
-+            "vr: guns: the left hand is on the weapon: the barrel points from the right hand to the left"
++            "vr: guns: the left hand's grip on the right hand's weapon"
 +        );
 +    }
 +    if on.is_some() {
@@ -9063,6 +9240,38 @@ index 0000000..7498b13
 +        }
 +    }
 +
++    /// Puts `bone` at `at`, turned `turned`, once however many bones share
++    /// its transform (after [`Buffer::next`]).
++    ///
++    /// # Safety
++    /// As [`Buffer::turn`].
++    unsafe fn place(&mut self, bone: usize, at: Vec3, turned: Quat) {
++        // SAFETY: the caller's promise.
++        let Some(to) = (unsafe { self.at(bone) }) else {
++            return;
++        };
++        let slot = (to - self.transforms) / 0x30;
++        let before = std::mem::replace(&mut self.moved[slot], self.turn);
++        if before == self.turn {
++            return;
++        }
++        // SAFETY: a transform in the live buffer: rotation, then position.
++        unsafe {
++            if before == 0 {
++                let q = (to as *const [f32; 4]).read_unaligned();
++                let p = ((to + 0x10) as *const [f32; 3]).read_unaligned();
++                self.saved.push((to, q, p));
++            }
++            (to as *mut [f32; 4]).write_unaligned([turned.x, turned.y, turned.z, turned.w]);
++            ((to + 0x10) as *mut [f32; 3]).write_unaligned([at.x, at.y, at.z]);
++        }
++    }
++
++    /// Begins a new round of placing bones.
++    fn next(&mut self) {
++        self.turn += 1;
++    }
++
 +    /// Puts every moved transform back.
 +    ///
 +    /// # Safety
@@ -9093,6 +9302,13 @@ index 0000000..7498b13
 +/// weapon's grip, 4: with an aim).
 +pub(crate) static HOW: AtomicU32 = AtomicU32::new(0);
 +
++/// What hangs on a hand (its fingers), each bone's rotation and place seen
++/// from the hand bone, as the title's animation had it while it aimed the
++/// weapon in the right hand: the fingers closed on the grip, the left hand's
++/// on the fore-end. For the left and the right hand, with the weapon it is of.
++type Fingers = (usize, Vec<(u16, Quat, Vec3)>);
++static FINGERS: Mutex<[Option<Fingers>; 2]> = Mutex::new([None, None]);
++
 +/// Moves one arm; says whether it did.
 +///
 +/// # Safety
@@ -9103,7 +9319,7 @@ index 0000000..7498b13
 +    head: Vec3,
 +    left: bool,
 +    to: Target,
-+    hold: Option<(Vec3, Quat)>,
++    hold: Option<(Vec3, Option<Quat>)>,
 +) -> bool {
 +    // SAFETY: the caller's promise, for every read and turn below.
 +    unsafe {
@@ -9204,7 +9420,7 @@ index 0000000..7498b13
 +        }
 +        if let Some(wanted) = hold
 +            .map(|(_, turned)| turned)
-+            .or(gripped.map(|(wanted, _)| wanted))
++            .unwrap_or(gripped.map(|(wanted, _)| wanted))
 +            && let (Some(wrist), Some(now)) = (buffer.position(arm.hand), buffer.rotation(arm.hand))
 +        {
 +            buffer.turn(&whole[2..], wrist, wanted.after(now.inverse()));
@@ -9234,6 +9450,35 @@ index 0000000..7498b13
 +            let hand = rig.arms[i].as_ref()?.hand;
 +            pose.position(hand).zip(pose.rotation(hand))
 +        });
++        // While the title aims the weapon in the right hand its fingers are
++        // as they hold a weapon to fire: kept, for when it only carries it.
++        let weapon = crate::vrguns::in_right_hand();
++        if weapon != 0 && crate::vrguns::aim_rests() {
++            let mut fingers = FINGERS.lock().unwrap_or_else(|e| e.into_inner());
++            for (i, arm) in rig.arms.iter().enumerate() {
++                let (Some(arm), Some((at, turned))) = (arm, animated[i]) else {
++                    continue;
++                };
++                // The left hand's only when the title has it on the weapon.
++                if i == 0 && crate::vrguns::support_in_weapon().is_none() {
++                    continue;
++                }
++                let back = turned.inverse();
++                let seen = arm
++                    .on_hand
++                    .iter()
++                    .filter(|&&bone| usize::from(bone) != arm.hand)
++                    .filter_map(|&bone| {
++                        let (p, q) = (
++                            pose.position(usize::from(bone))?,
++                            pose.rotation(usize::from(bone))?,
++                        );
++                        Some((bone, back.after(q).normalized(), back.rotate(p - at)))
++                    })
++                    .collect();
++                fingers[i] = Some((weapon, seen));
++            }
++        }
 +        let about_up = |by: f32| Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), by);
 +        // Sitting in the vehicle (not standing by one the title still counts
 +        // as the player's): the knee is about as high as the hip.
@@ -9268,29 +9513,73 @@ index 0000000..7498b13
 +        // grip, whatever is fitted), where that is known.
 +        let support = SUPPORTED
 +            .load(Ordering::Relaxed)
-+            .then(crate::vrguns::support_in_weapon)
++            .then(|| {
++                // The title's own place for the hand on this weapon, or
++                // until that is known where the hand took hold.
++                Some(match crate::vrguns::support_in_weapon() {
++                    Some((lie, at)) => (Some(lie), at),
++                    None => (None, (*GRABBED.lock().unwrap_or_else(|e| e.into_inner()))?),
++                })
++            })
 +            .flatten()
 +            .zip(crate::vrguns::lie_in_hand(1));
 +        let order = if support.is_some() { [1, 0] } else { [0, 1] };
++        // Whether the left hand was put at the title's own place on the weapon.
++        let mut left_holds = false;
 +        for i in order {
 +            let (Some(arm), Some(to)) = (rig.arms[i].as_ref(), frame.hands[i]) else {
 +                continue;
 +            };
 +            let hold = (i == 0)
 +                .then(|| {
++                    // Within the arm's reach, or the hand stays at its controller.
++                    let (shoulder, elbow, wrist) = (
++                        pose.position(arm.upper)?,
++                        pose.position(arm.fore)?,
++                        pose.position(arm.hand)?,
++                    );
++                    let reach = (elbow - shoulder).length() + (wrist - elbow).length();
 +                    let ((left_lie, left_at), (lie, place)) = support?;
 +                    let right = rig.arms[1].as_ref()?.hand;
 +                    let (at, turned) = (pose.position(right)?, pose.rotation(right)?);
 +                    // The weapon as it is drawn in the right hand.
 +                    let weapon = turned.after(lie).normalized();
 +                    let origin = at + turned.rotate(place);
-+                    Some((
-+                        origin + weapon.rotate(left_at),
-+                        weapon.after(left_lie).normalized(),
-+                    ))
++                    let to = origin + weapon.rotate(left_at);
++                    ((to - shoulder).length() <= reach)
++                        .then(|| (to, left_lie.map(|lie| weapon.after(lie).normalized())))
 +                })
 +                .flatten();
++            if i == 0 {
++                left_holds = hold.is_some_and(|(_, turned)| turned.is_some());
++            }
 +            moved += u32::from(move_arm(pose, arm, head, i == 0, to, hold));
++        }
++        // The fingers as they hold the weapon to fire: the right hand's while
++        // the weapon is in it, the left hand's while it holds the weapon too.
++        if weapon != 0 && crate::vrguns::lie_in_hand(1).is_some() {
++            let fingers = FINGERS.lock().unwrap_or_else(|e| e.into_inner());
++            for (i, arm) in rig.arms.iter().enumerate() {
++                let (Some(arm), Some((of, bones))) = (arm, fingers[i].as_ref()) else {
++                    continue;
++                };
++                let holds = i == 1 || left_holds;
++                if *of != weapon || !holds || frame.hands[i].is_none() {
++                    continue;
++                }
++                let (Some(at), Some(turned)) = (pose.position(arm.hand), pose.rotation(arm.hand))
++                else {
++                    continue;
++                };
++                pose.next();
++                for &(bone, lie, place) in bones {
++                    pose.place(
++                        usize::from(bone),
++                        at + turned.rotate(place),
++                        turned.after(lie).normalized(),
++                    );
++                }
++            }
 +        }
 +        Some((animated, moved))
 +    }
@@ -10745,7 +11034,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..53e4ece 100644
+index cd346d4..1ee3c46 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -10855,7 +11144,7 @@ index cd346d4..53e4ece 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,183 @@ VICTORY_LOG=info
+@@ -518,6 +611,185 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -11013,10 +11302,12 @@ index cd346d4..53e4ece 100644
 +# label: VR aim with the gun
 +VICTORY_VR_AIM=1
 +
-+# Two hands on one gun: with a gun in your right hand, put your left hand on
-+# its barrel's line ahead of the right hand (within about 10 cm) and the
-+# barrel points from the right hand to the left, as when a long gun is held
-+# at its fore-end. Move the left hand away to let go. Applies at once.
++# Two hands on one gun, as in VR shooters: with a gun in your right hand,
++# bring your left hand to it and squeeze the left grip button. The hand takes
++# the gun's own support place and holds it for as long as you squeeze; the
++# barrel then points from your right hand to your left. Let go of the grip to
++# shoot one-handed. By the gun the left grip does not open the weapon wheel.
++# Applies at once.
 +# label: VR two-handed grip
 +VICTORY_VR_TWO_HANDS=1
 +

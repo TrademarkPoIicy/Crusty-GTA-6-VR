@@ -235,3 +235,20 @@ an instance of the game runs.
 - The left hand's place: `vrguns::SUPPORT`, the animated left hand seen from the weapon while the title aims it
   (`set_matrix`, with `hand_now(0)`); `pose_player` solves the right arm first and puts the left wrist at the drawn
   weapon times that place (`move_arm`'s `hold`).
+
+## The hold on a gun (2026-12-13)
+
+- `with_support`: by the right hand's weapon (`NEAR`) the left grip (`pad.left_grip`) takes hold and keeps it while
+  squeezed (`SUPPORTED`); `gameinput` then does not pass it on as the left shoulder (the weapon wheel).
+- The left hand's place: `vrguns::SUPPORT`, learned only at `aim_rests()` and only while the title's left hand is by
+  the barrel's line (along -0.10 to 0.75 m, within 0.14 m of it): at other times it hangs 40 cm off. Not used
+  beyond the arm's reach. Unknown: `GRABBED`, where the hand took hold.
+- Fingers: `vrhands::FINGERS`, each bone on a hand seen from the hand bone at `aim_rests()`, put back with
+  `Buffer::place` whenever the weapon is in the hand (the left hand's only while it holds by the title's place).
+- The firing grip: `held_as` takes the first aim at rest (25 sights within 0.8 mm and 0.25 degrees) and keeps it;
+  re-taking it at every rest made the weapon shift 11 mm and 4 degrees between shots.
+- The hand-to-weapon relation hardly differs between carrying and aiming (3 to 5 mm for the rifle); what differs is
+  the fingers and the left hand.
+- `aim_pulse`: a weapon just drawn gets the left trigger for up to 3.5 s. In runs with no pad the title only
+  sometimes aimed on it (and sometimes did not draw the weapon at all without the trigger held).
+- Tests must not call `equip` again while a weapon is being drawn: it puts it away.
