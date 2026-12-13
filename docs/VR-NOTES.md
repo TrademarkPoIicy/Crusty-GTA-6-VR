@@ -346,3 +346,7 @@ an instance of the game runs.
   and the trigger opened the VR settings. Not tried in a headset: whether -X is the back of the hand on the real
   controller is not known (a session's log says how the hand is held when it is ahead of the face and not taken:
   "the left hand is ahead of the face, not as a watch is read").
+- Later the same day: the wrist's list did not work in the headset (it showed once with the hand 36 cm below the
+  eyes, and the pose was mostly not taken: the back of the hand to the head came out between -0.1 and 0.76 while
+  the thumb's side was 0.6 to 0.94). It is off unless `VICTORY_VR_WRIST=1`. The mod menu's shortcut is A and X
+  held together for three seconds (neither is passed on while both are held); the menu button is the title's again.

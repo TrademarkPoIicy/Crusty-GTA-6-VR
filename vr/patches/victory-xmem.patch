@@ -3705,7 +3705,7 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..a1eace5
+index 0000000..36d0183
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
 @@ -0,0 +1,2158 @@
@@ -4170,7 +4170,7 @@ index 0000000..a1eace5
 +/// face like a watch (the back of the hand to the head, the hand ahead of
 +/// it and in view, held so for a third of a second) shows it above the
 +/// wrist; the right controller points at a row and its trigger takes it.
-+/// `VICTORY_VR_WRIST=0`: not shown.
++/// Off unless `VICTORY_VR_WRIST=1` (it did not work in a headset yet).
 +#[derive(Clone, Copy)]
 +pub struct Wrist {
 +    /// The panel's middle as the head sees it: right and up for each unit
@@ -4241,7 +4241,7 @@ index 0000000..a1eace5
 +
 +/// The wrist's list now, while it shows.
 +pub fn wrist() -> Option<Wrist> {
-+    if setting("VICTORY_VR_WRIST", 1.0, 0.0..=1.0) < 0.5 {
++    if setting("VICTORY_VR_WRIST", 0.0, 0.0..=1.0) < 0.5 && test_wrist().is_none() {
 +        return None;
 +    }
 +    let (left, right, pull) = match test_wrist() {
@@ -6383,7 +6383,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..91b191c 100644
+index fb24983..4a25407 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -6454,7 +6454,7 @@ index fb24983..91b191c 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,330 @@ mod host {
+@@ -2301,8 +2307,326 @@ mod host {
          }
      }
  
@@ -6569,61 +6569,57 @@ index fb24983..91b191c 100644
 +        // stick and the buttons: held on a weapon that moved the eyes away
 +        // from the body by accident; the VR settings menu has those.)
 +        let armed = crate::vrguns::armed();
-+        // With or without a weapon: the left controller's menu button held
-+        // for half a second is the mod menu's shortcut (the right shoulder
-+        // with D-pad left; both sticks pressed in are the streaming
-+        // runtime's own shortcut), a short press is the title's menu
-+        // button as before, sent when it is let go. The right stick pressed
-+        // in and held makes the left stick the D-pad (to move through that
-+        // menu: A selects, B goes back; with no shoulder, or left in the
-+        // menu would be its shortcut again).
++        // With or without a weapon: A and X held together for three seconds
++        // are the mod menu's shortcut (the right shoulder with D-pad left,
++        // held for a moment; both sticks pressed in are the streaming
++        // runtime's own shortcut). While both are held neither is passed
++        // on. The right stick pressed in and held makes the left stick the
++        // D-pad (to move through that menu: A selects, B goes back; with no
++        // shoulder, or left in the menu would be its shortcut again).
 +        let menu_grip = vr.right_grip > 0.5;
-+        // Since when the button is down and whether the shortcut was sent
-+        // for this press; until when the shortcut and the title's button
++        // Since when both are down and whether the shortcut was sent for
++        // this hold; until when the shortcut and the title's menu button
 +        // are held.
-+        static MENU_HELD: std::sync::Mutex<(
++        static BOTH_HELD: std::sync::Mutex<(
 +            Option<(std::time::Instant, bool)>,
 +            Option<std::time::Instant>,
 +            Option<std::time::Instant>,
 +        )> = std::sync::Mutex::new((None, None, None));
++        let both = vr.a && vr.x;
 +        let (chord, menu_tap) = {
 +            let now = std::time::Instant::now();
-+            let mut menu = MENU_HELD.lock().unwrap_or_else(|e| e.into_inner());
++            let mut held = BOTH_HELD.lock().unwrap_or_else(|e| e.into_inner());
 +            // The wrist's list of menus asks for the same two.
 +            match victory_gpu::vr::wrist_asked() {
-+                1 => menu.1 = Some(now + std::time::Duration::from_millis(300)),
-+                2 => menu.2 = Some(now + std::time::Duration::from_millis(150)),
++                1 => held.1 = Some(now + std::time::Duration::from_millis(300)),
++                2 => held.2 = Some(now + std::time::Duration::from_millis(150)),
 +                _ => {}
 +            }
-+            match (vr.menu && !menu_grip, menu.0) {
-+                (true, None) => menu.0 = Some((now, false)),
-+                (true, Some((since, false))) if since.elapsed().as_millis() >= 500 => {
-+                    menu.0 = Some((since, true));
-+                    menu.1 = Some(now + std::time::Duration::from_millis(300));
++            match (both, held.0) {
++                (true, None) => held.0 = Some((now, false)),
++                (true, Some((since, false))) if since.elapsed().as_millis() >= 3000 => {
++                    held.0 = Some((since, true));
++                    held.1 = Some(now + std::time::Duration::from_millis(300));
++                    tracing::info!("vr: A and X were held: the mod menu's shortcut is pressed");
 +                }
-+                (false, Some((_, sent))) => {
-+                    if !sent && !menu_grip {
-+                        menu.2 = Some(now + std::time::Duration::from_millis(150));
-+                    }
-+                    menu.0 = None;
-+                }
++                (false, Some(_)) => held.0 = None,
 +                _ => {}
 +            }
 +            (
-+                menu.1.is_some_and(|until| now < until),
-+                menu.2.is_some_and(|until| now < until),
++                held.1.is_some_and(|until| now < until),
++                held.2.is_some_and(|until| now < until),
 +            )
 +        };
 +        let stick_pad = vr.right_stick_click;
 +        let grip_pad = vr.right_grip > 0.5 && !armed;
 +        let dpad = grip_pad || stick_pad;
 +        let buttons = [
-+            (vr.a && !dpad, A),
++            (vr.a && !dpad && !both, A),
 +            (vr.b && !dpad, B),
-+            (vr.x && !dpad, X),
++            (vr.x && !dpad && !both, X),
 +            (vr.y && !dpad, Y),
 +            // With the right grip it opens the settings menu instead.
-+            (menu_tap, MENU),
++            ((vr.menu && !menu_grip) || menu_tap, MENU),
 +            // By the right hand's weapon the left grip takes hold of it
 +            // (two hands on one gun) and is not the weapon wheel's button.
 +            (
@@ -6785,7 +6781,7 @@ index fb24983..91b191c 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2639,24 @@ mod host {
+@@ -2311,13 +2635,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6813,7 +6809,7 @@ index fb24983..91b191c 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2931,10 @@ mod host {
+@@ -2592,7 +2927,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -12383,7 +12379,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..88f0d06 100644
+index cd346d4..5a9c9bb 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -12697,18 +12693,18 @@ index cd346d4..88f0d06 100644
 +VICTORY_VR_TURN_SPEED=120
 +
 +# Load the Menyoo mod menu in VR too (needs VICTORY_MENYOO set, as without VR).
-+# In the headset: hold the left controller's menu button for half a second to
-+# open or close it (a short press is the game's own menu); hold the right
-+# stick pressed in and use the left stick to move through it, A to select, B
-+# to go back. Applies at the next start.
++# In the headset: hold A and X together for three seconds to open or close
++# it; hold the right stick pressed in and use the left stick to move through
++# it, A to select, B to go back. Applies at the next start.
 +# label: VR mod menu (Menyoo)
 +VICTORY_VR_MENYOO=1
 +
 +# The wrist menu: turn your left wrist to your face like a watch and a list of
 +# menus shows above it (mod menu, VR settings, game menu). Point at a row with
-+# the right controller and pull its trigger. Applies at once.
++# the right controller and pull its trigger. Off unless switched on (not
++# reliable yet). Applies at once.
 +# label: VR wrist menu
-+VICTORY_VR_WRIST=1
++VICTORY_VR_WRIST=0
 +
 +# How large the wrist menu is. Applies at once.
 +# choices: 0.75|1|1.25|1.5|2
