@@ -460,7 +460,7 @@ index 7a091f4..ac7618f 100644
      fn callback_failure_stays_latched_until_the_generator_is_recreated() {
          unsafe extern "C" fn create(_: *mut *mut c_void, _: *mut Header, _: *const c_void) -> u32 {
 diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
-index 8b06c25..9ec0824 100644
+index 8b06c25..72081a8 100644
 --- a/crates/victory-gpu/src/host.rs
 +++ b/crates/victory-gpu/src/host.rs
 @@ -1035,6 +1035,8 @@ fn create() -> windows::core::Result<Host> {
@@ -599,7 +599,37 @@ index 8b06c25..9ec0824 100644
          static ONCE: std::sync::Once = std::sync::Once::new();
          ONCE.call_once(|| {
              tracing::warn!(
-@@ -10607,6 +10674,16 @@ impl Host {
+@@ -10492,9 +10559,19 @@ impl Host {
+             });
+             return false;
+         }
++        // The buffer R is in, for what a mod menu draws over it at the present.
++        // SAFETY: our swap chain.
++        let shown = unsafe {
++            p.swap_chain
++                .GetBuffer::<ID3D12Resource>(p.swap_chain.GetCurrentBackBufferIndex())
++                .ok()
++        };
+         let started = std::time::Instant::now();
+         // SAFETY: our swap chain; its current buffer holds R.
+         let status = unsafe { p.swap_chain.Present(DIRECT_SYNC_INTERVAL, DXGI_PRESENT(0)) };
++        if let Some(shown) = &shown {
++            self.vr_presented(shown);
++        }
+         crate::framegen::direct_presented(false, started.elapsed().as_micros() as u64);
+         self.after_present(p, frame, Some(started), status, generated, "real", showing)
+     }
+@@ -10536,6 +10613,9 @@ impl Host {
+                 D3D12_RESOURCE_STATE_COPY_DEST,
+             )]);
+             list.CopyResource(&back, &real);
++            // For a mod menu drawn over the picture at the present, in VR
++            // (as the plain path does): the picture as it is before that.
++            self.vr_before_present(copy, &back);
+             list.ResourceBarrier(&[transition(
+                 &back,
+                 D3D12_RESOURCE_STATE_COPY_DEST,
+@@ -10607,6 +10687,16 @@ impl Host {
          self.present_real(p, frame, true, &mut showing);
          showing.end();
          crate::framegen::deferred_presented(trigger);

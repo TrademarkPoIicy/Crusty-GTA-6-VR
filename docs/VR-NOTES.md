@@ -354,3 +354,13 @@ an instance of the game runs.
   30 game frames, at 2560x1440 and at 3840x2160. The pictures look right. Not seen in a headset; the depth map
   the eyes' pass uses for a generated picture is the real frame's.
 - `tools/vr-test.sh` runs with both off unless asked (`VICTORY_VR_SHARP=1 VICTORY_VR_FRAMEGEN=1`).
+- In the headset (the same day): sharper, but "a thing in the middle" of the view, and the mod menu did not show
+  on its shortcut (the log says the shortcut was pressed). The mod menu's layer (the window's picture before and
+  after its present, `vr_before_present` / `vr_presented`) was only taken on the plain present path; with frame
+  generation on VIctory's own queue neither was called, so the layer was the difference to a stale picture, shown
+  in the mod menu's box. Both are now called for the real frame's present (`copy_real`, `present_real`). Not seen
+  in a headset yet; a test run's headset picture has no such layer.
+- From that session's log: the headset gets 21 to 26 new pictures a second whatever the game presents (58 a second
+  before, 64 with frame generation): one image of the swap chain is in flight at a time, released at the first
+  headset frame after its copy has run behind the game's own work on the queue, and only then is the next
+  acquired. Frame generation adds nothing in the headset until that is changed.
