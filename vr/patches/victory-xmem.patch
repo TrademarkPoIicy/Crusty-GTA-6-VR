@@ -1264,10 +1264,10 @@ index 24bd125..49696f9 100644
          }
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..eda4221
+index 0000000..feb0e83
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1654 @@
+@@ -0,0 +1,1683 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -1297,7 +1297,7 @@ index 0000000..eda4221
 +use super::{FINISHED, Host, HostList, transition};
 +
 +const SOURCE: &str = r#"
-+#define RS "RootConstants(num32BitConstants=12, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
++#define RS "RootConstants(num32BitConstants=16, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1, filter=FILTER_MIN_MAG_MIP_POINT, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 +cbuffer Eye : register(b0) {
 +    float eye;          // -1 left, +1 right
 +    float shift;        // the eye's offset from the camera, in screen widths
@@ -1308,6 +1308,10 @@ index 0000000..eda4221
 +    float2 depth_scale; // the part of the depth map that was drawn
 +    float decode;       // the frame is sRGB-encoded and the target encodes again
 +    float pad;          // 1: the interface plane, drawn with its alpha (shift 1: without its middle, where the title's crosshair is); 2: the settings menu (light on black, no alpha of its own); 3: what was drawn over the window; 4: the aim's mark
++    float bright;       // the game's picture: its light multiplied by this (0: as it is)
++    float contrast;     // and its contrast about the middle grey
++    float sharp;        // and how much it is sharpened (0: not)
++    float spare;
 +};
 +Texture2D<float4> frame : register(t0);
 +Texture2D<float> depth : register(t1);
@@ -1364,6 +1368,26 @@ index 0000000..eda4221
 +        uv.x = saturate(x);
 +    }
 +    float4 c = frame.SampleLevel(smooth_, uv, 0);
++    if (pad < 0.5 && sharp > 0.0) {
++        // Sharpened against its four neighbours, held within what they
++        // span (no bright or dark rims), as contrast-adaptive sharpening does.
++        float w, h;
++        frame.GetDimensions(w, h);
++        float2 t = float2(1.0 / w, 1.0 / h);
++        float3 n = frame.SampleLevel(smooth_, uv + float2(0, -t.y), 0).rgb;
++        float3 s_ = frame.SampleLevel(smooth_, uv + float2(0, t.y), 0).rgb;
++        float3 e = frame.SampleLevel(smooth_, uv + float2(t.x, 0), 0).rgb;
++        float3 w_ = frame.SampleLevel(smooth_, uv + float2(-t.x, 0), 0).rgb;
++        float3 lo_ = min(c.rgb, min(min(n, s_), min(e, w_)));
++        float3 hi_ = max(c.rgb, max(max(n, s_), max(e, w_)));
++        float3 edge = c.rgb - (n + s_ + e + w_) * 0.25;
++        c.rgb = clamp(c.rgb + edge * sharp * 2.0, lo_, hi_);
++    }
++    if (pad < 0.5 && bright > 0.0) {
++        // On the picture as the screen shows it (encoded): contrast about
++        // the middle grey, then its light.
++        c.rgb = saturate((c.rgb - 0.5) * contrast + 0.5) * bright;
++    }
 +    if (decode > 0.5) {
 +        float3 lo = c.rgb / 12.92;
 +        float3 hi = pow(max((c.rgb + 0.055) / 1.055, 0.0), 2.4);
@@ -1405,6 +1429,10 @@ index 0000000..eda4221
 +    depth_scale: [f32; 2],
 +    decode: f32,
 +    pad: f32,
++    bright: f32,
++    contrast: f32,
++    sharp: f32,
++    spare: f32,
 +}
 +
 +/// `[p, q, r]` with view depth `p / (q + d * r)` for device depth `d`, from
@@ -1595,6 +1623,7 @@ index 0000000..eda4221
 +        };
 +        let mut constants = depth.map_or_else(EyeConstants::default, |(.., c)| c);
 +        constants.decode = f32::from(u8::from(decode));
++        [constants.bright, constants.contrast, constants.sharp] = crate::vr::picture_look();
 +        // SAFETY: an open list; this slot's views are not read by a
 +        // submission in flight; live textures.
 +        unsafe {
@@ -1645,7 +1674,7 @@ index 0000000..eda4221
 +                        ptr: table.ptr + (n * 2 * self.step) as u64,
 +                    },
 +                );
-+                list.SetGraphicsRoot32BitConstants(0, 12, (&raw const constants).cast(), 0);
++                list.SetGraphicsRoot32BitConstants(0, 16, (&raw const constants).cast(), 0);
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
 +                    TopLeftX: left as f32,
 +                    TopLeftY: 0.0,
@@ -1786,7 +1815,7 @@ index 0000000..eda4221
 +                        + (first_view * self.step) as u64,
 +                },
 +            );
-+            list.SetGraphicsRoot32BitConstants(0, 12, (&raw const constants).cast(), 0);
++            list.SetGraphicsRoot32BitConstants(0, 16, (&raw const constants).cast(), 0);
 +            // Seen at the interface's own distance, a little below the middle.
 +            let apart = crate::vr::apart_at(
 +                crate::vr::interface_distance(),
@@ -1817,7 +1846,7 @@ index 0000000..eda4221
 +                    shift: 0.0,
 +                    ..constants
 +                };
-+                list.SetGraphicsRoot32BitConstants(0, 12, (&raw const part).cast(), 0);
++                list.SetGraphicsRoot32BitConstants(0, 16, (&raw const part).cast(), 0);
 +                // As wide as asked, as high as its own shape makes it.
 +                let w = width as f32 * size;
 +                let h = w * (high * height as f32) / (wide * width as f32).max(1.0);
@@ -1879,7 +1908,7 @@ index 0000000..eda4221
 +        unsafe {
 +            list.SetPipelineState(&pso);
 +            list.SetGraphicsRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
-+            list.SetGraphicsRoot32BitConstants(0, 12, (&raw const constants).cast(), 0);
++            list.SetGraphicsRoot32BitConstants(0, 16, (&raw const constants).cast(), 0);
 +            for (eye, left) in [(-1.0f32, 0u32), (1.0, width)] {
 +                let x = left as f32 + (across + eye * apart) * width as f32;
 +                list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -3419,10 +3448,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..b854b1b
+index 0000000..42791d8
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1913 @@
+@@ -0,0 +1,1926 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -3847,6 +3876,19 @@ index 0000000..b854b1b
 +            interface_down(),
 +        ]
 +    }
++}
++
++/// How the game's picture is shown in the headset: its light
++/// (`VICTORY_VR_BRIGHTNESS`, default 0.85: a headset's screens fill the
++/// view and daylight glares more than on a monitor), its contrast
++/// (`VICTORY_VR_CONTRAST`, default 1.05) and how much it is sharpened
++/// (`VICTORY_VR_SHARPEN`, default 0.5; 0: not).
++pub(crate) fn picture_look() -> [f32; 3] {
++    [
++        setting("VICTORY_VR_BRIGHTNESS", 0.85, 0.4..=1.3),
++        setting("VICTORY_VR_CONTRAST", 1.05, 0.7..=1.5),
++        setting("VICTORY_VR_SHARPEN", 0.5, 0.0..=1.0),
++    ]
 +}
 +
 +/// How large the interface is in the headset, as a multiple of its usual
@@ -5852,7 +5894,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..fcbb529 100644
+index fb24983..29111ce 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -5923,7 +5965,7 @@ index fb24983..fcbb529 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,283 @@ mod host {
+@@ -2301,8 +2307,265 @@ mod host {
          }
      }
  
@@ -6013,39 +6055,21 @@ index fb24983..fcbb529 100644
 +        // The right stick's button does nothing: the camera stays at the
 +        // character's eyes (it used to switch first person off, and the
 +        // stick that turns the view is pressed in by accident).
-+        let dpad = vr.right_grip > 0.5;
-+        // With the right grip held the right stick moves the first-person
-+        // eyes: up and down, ahead and back (about 0.3 m a second).
-+        if dpad {
-+            let push = |v: f32| if v.abs() > 0.4 { v * 0.0025 } else { 0.0 };
-+            let (up, ahead) = (push(vr.right_stick[1]), push(vr.right_stick[0]));
-+            if up != 0.0 || ahead != 0.0 {
-+                crate::vrcam::adjust_eye(up, ahead);
-+            }
-+            // And the buttons size the picture: Y and X make the interface
-+            // larger and smaller, B and A the field of view wider and narrower.
-+            let step = |more: bool, less: bool, by: f32| match (more, less) {
-+                (true, false) => by,
-+                (false, true) => -by,
-+                _ => 0.0,
-+            };
-+            let interface = step(vr.y, vr.x, 0.002);
-+            if interface != 0.0 {
-+                victory_gpu::vr::adjust("VICTORY_VR_UI_SCALE", interface, 0.5, 0.2..=1.0);
-+                victory_gpu::vr::adjust("VICTORY_VR_UI_WIDTH", interface * 0.72, 0.36, 0.15..=1.0);
-+            }
-+            let fov = step(vr.b, vr.a, 0.08);
-+            if fov != 0.0 {
-+                victory_gpu::vr::adjust("VICTORY_VR_GAME_FOV", fov, 96.0, 30.0..=125.0);
-+            }
-+        }
++        // A weapon in the right hand is held with the right grip: the grip
++        // is then no button of the title's and changes no other control.
++        // (It used to move the eyes and size the picture with the right
++        // stick and the buttons: held on a weapon that moved the eyes away
++        // from the body by accident; the VR settings menu has those.)
++        let armed = crate::vrguns::armed();
++        let dpad = vr.right_grip > 0.5 && !armed;
++        let menu_grip = vr.right_grip > 0.5;
 +        let buttons = [
 +            (vr.a && !dpad, A),
 +            (vr.b && !dpad, B),
 +            (vr.x && !dpad, X),
 +            (vr.y && !dpad, Y),
 +            // With the right grip it opens the settings menu instead.
-+            (vr.menu && !dpad, MENU),
++            (vr.menu && !menu_grip, MENU),
 +            // By the right hand's weapon the left grip takes hold of it
 +            // (two hands on one gun) and is not the weapon wheel's button.
 +            (
@@ -6054,7 +6078,7 @@ index fb24983..fcbb529 100644
 +            ),
 +            // The reload by hand presses the title's reload button.
 +            (crate::vrhands::reload_press(), B),
-+            (vr.right_grip > 0.5, RIGHT_SHOULDER),
++            (dpad, RIGHT_SHOULDER),
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
 +            (
@@ -6207,7 +6231,7 @@ index fb24983..fcbb529 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2592,24 @@ mod host {
+@@ -2311,13 +2574,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6235,7 +6259,7 @@ index fb24983..fcbb529 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2884,10 @@ mod host {
+@@ -2592,7 +2866,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -7608,10 +7632,10 @@ index 0000000..96bd70a
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..6cbcc63
+index 0000000..e1d1554
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1321 @@
+@@ -0,0 +1,1585 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -8019,6 +8043,52 @@ index 0000000..6cbcc63
 +    }
 +}
 +
++/// `VICTORY_VR_TEST_OBJECTS=1` (a test run): says each model whose entity
++/// has its matrix set within 80 cm of the weapon in the right hand, once.
++fn near_weapon(entity: usize, matrix: *const [f32; 16]) {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_OBJECTS").is_some_and(|v| v == "1")
++    });
++    static SEEN: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
++    if !*ON {
++        return;
++    }
++    let Some((weapon_at, _)) = *LAST_PUT.lock().unwrap_or_else(|e| e.into_inner()) else {
++        return;
++    };
++    // SAFETY: the matrix the title is about to copy.
++    let m = unsafe { matrix.read_unaligned() };
++    let [x, y, z] = cam::unpack([
++        m[12].to_bits(),
++        m[13].to_bits(),
++        m[14].to_bits(),
++        m[15].to_bits(),
++    ]);
++    let away = (Vec3::new(x, y, z) - weapon_at).length();
++    if !(away < 0.8) {
++        return;
++    }
++    let Some(model) = cam::read_usize(entity + 0x20).filter(|m| *m >= 0x1_0000) else {
++        return;
++    };
++    let Some(hash) = cam::read::<8>(model + 0x60).map(u64::from_le_bytes) else {
++        return;
++    };
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.len() < 64 && !seen.contains(&(hash, entity)) {
++        seen.push((hash, entity));
++        let carried = (0..4).position(|i| CARRIED[i].load(Ordering::Relaxed) == entity);
++        tracing::info!(
++            entity = format_args!("{entity:#x}"),
++            model = format_args!("{hash:#018x}"),
++            table = format_args!("{:#x}", cam::read_usize(entity).unwrap_or(0).wrapping_sub(BASE.load(Ordering::Relaxed))),
++            carried = ?carried,
++            away_mm = (away * 1000.0) as u32,
++            "vr: guns (test): an entity is placed by the weapon"
++        );
++    }
++}
++
 +/// The title sets an entity's matrix: a weapon in a hand of the player's
 +/// gets the matrix that hand's movement gives it.
 +extern "system" fn set_matrix(entity: usize, matrix: *const [f32; 16], tell: u8) -> usize {
@@ -8030,8 +8100,10 @@ index 0000000..6cbcc63
 +    }
 +    // The hand it is in, by the attach point the title carries it at.
 +    let Some(which) = (0..2).find(|&i| CARRIED[i].load(Ordering::Relaxed) == entity) else {
++        near_weapon(entity, matrix);
 +        return original(entity, matrix, tell);
 +    };
++    near_weapon(entity, matrix);
 +    // SAFETY: the matrix the title is about to copy.
 +    let mut m = unsafe { matrix.read_unaligned() };
 +    let row = |r: usize| Vec3::new(m[r * 4], m[r * 4 + 1], m[r * 4 + 2]);
@@ -8106,8 +8178,15 @@ index 0000000..6cbcc63
 +    // Where the title's animation has the left hand on the right hand's
 +    // weapon while it aims it (seen from the weapon): the place the left
 +    // hand takes when both hands are on it.
++    // Taken once for a weapon, in the title's real aim (later the title's
++    // own reload has that hand at the magazine, which is not its hold).
 +    if which == 1
 +        && aim_rests()
++        && aims
++        && !SUPPORT
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .is_some_and(|(object, ..)| object == entity)
 +        && let Some(left) = crate::vrhands::hand_now(0)
 +    {
 +        let (left_at, left_turned) = left.animated;
@@ -8794,6 +8873,212 @@ index 0000000..6cbcc63
 +
 +static BASE: AtomicUsize = AtomicUsize::new(0);
 +
++/// The title's object pool, the start of an object's creation description
++/// and the creation itself (as Menyoo's prop spawner calls them), and the
++/// look-up of a model's number from its name's hash.
++const OBJECT_POOL: usize = 0xabb_e2e8;
++const OBJECT_DESCRIPTION: usize = 0x86_e840;
++const CREATE_OBJECT: usize = 0x127_6fa0;
++const MODEL_NUMBER: usize = 0xb_f810;
++/// The model of the magazine the title's own reload shows with the assault
++/// rifle (two objects of it are placed by the weapon during each reload).
++const RIFLE_MAGAZINE: u64 = 0x3e13_5187_96c2_df97;
++
++/// The live objects of `model` in the title's pool.
++fn objects_of(base: usize, model: u64) -> Vec<usize> {
++    let mut found = Vec::new();
++    let Some(pool) = cam::read_usize(base + OBJECT_POOL).filter(|p| *p >= 0x1_0000) else {
++        return found;
++    };
++    let word = |at: usize| cam::read::<4>(at).map(u32::from_le_bytes);
++    let (Some(storage), Some(size), Some(count), Some(flags)) = (
++        cam::read_usize(pool),
++        word(pool + 8),
++        word(pool + 0xc),
++        cam::read_usize(pool + 0x28),
++    ) else {
++        return found;
++    };
++    let mask = word(pool + 0x30).unwrap_or(0);
++    if storage < 0x1_0000 || flags < 0x1_0000 || !(64..=8192).contains(&size) || count > 32_768 {
++        return found;
++    }
++    for i in 0..count as usize {
++        let Some(flag) = word(flags + i * 4) else {
++            break;
++        };
++        if (mask != 0 && flag & mask != mask) || (mask == 0 && flag == 0) {
++            continue;
++        }
++        let object = storage + i * size as usize;
++        let named = cam::read_usize(object + 0x20)
++            .filter(|m| *m >= 0x1_0000)
++            .and_then(|m| cam::read::<8>(m + 0x60))
++            .map(u64::from_le_bytes);
++        if named == Some(model) {
++            found.push(object);
++        }
++    }
++    found
++}
++
++#[repr(C, align(16))]
++struct Aligned<const N: usize>([u8; N]);
++
++/// Asks the title for an object of `model` at `at`, not moved by its
++/// physics; says whether it took the request.
++fn create_object(base: usize, model: u64, at: Vec3) -> bool {
++    // SAFETY: the title's own calls with the description its callers fill,
++    // on the thread that updates the game.
++    unsafe {
++        let number: extern "system" fn(u64, *mut u32, u32) =
++            std::mem::transmute(base + MODEL_NUMBER);
++        let mut id = 0x3f_ffffu32;
++        number(model, &mut id, 0);
++        if id & 0x3f_ffff == 0x3f_ffff {
++            number(model, &mut id, 1);
++        }
++        let mut d = Aligned([0u8; 0x100]);
++        let begin: extern "system" fn(*mut Aligned<0x100>, u64, u32) -> usize =
++            std::mem::transmute(base + OBJECT_DESCRIPTION);
++        begin(&mut d, model, 5);
++        d.0[0x00..0x30].fill(0);
++        for at in [0x00, 0x14, 0x28] {
++            d.0[at..at + 4].copy_from_slice(&1f32.to_le_bytes());
++        }
++        for (i, v) in [at.x, at.y, at.z, 0.0].into_iter().enumerate() {
++            d.0[0x30 + i * 4..0x34 + i * 4].copy_from_slice(&v.to_le_bytes());
++        }
++        d.0[0x40] = 2;
++        if id & 0x3f_ffff != 0x3f_ffff {
++            d.0[0x4c..0x50].copy_from_slice(&id.to_le_bytes());
++        }
++        d.0[0x6c..0x70].fill(0);
++        d.0[0x91] |= 1;
++        d.0[0x92] &= 0xf6;
++        let zero = [[0u64; 4]; 4];
++        let create: extern "system" fn(
++            *mut Aligned<0x100>,
++            *const [u64; 4],
++            *const [u64; 4],
++            *const [u64; 4],
++            *const [u64; 4],
++        ) -> i32 = std::mem::transmute(base + CREATE_OBJECT);
++        let request = create(&mut d, &zero[0], &zero[1], &zero[2], &zero[3]);
++        tracing::info!(
++            model = format_args!("{model:#018x}"),
++            number = format_args!("{id:#x}"),
++            request,
++            "vr: guns: an object is asked of the title"
++        );
++        request != -1
++    }
++}
++
++/// `VICTORY_VR_TEST_MAG=1` (a test run): a magazine of our own is made
++/// once the weapon is in the hand, and carried in the left hand.
++fn spare_magazine(base: usize) {
++    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++        std::env::var_os("VICTORY_VR_TEST_MAG").is_some_and(|v| v == "1")
++    });
++    // Asked at, the objects of the model there were before, and ours.
++    static STATE: Mutex<(Option<std::time::Instant>, Vec<usize>, usize)> =
++        Mutex::new((None, Vec::new(), 0));
++    if !*ON {
++        return;
++    }
++    let Some(taken) = *TAKEN.lock().unwrap_or_else(|e| e.into_inner()) else {
++        return;
++    };
++    if taken.elapsed().as_secs() < 8 {
++        return;
++    }
++    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    let Some(asked) = state.0 else {
++        let Some((weapon_at, _)) = *LAST_PUT.lock().unwrap_or_else(|e| e.into_inner()) else {
++            return;
++        };
++        state.1 = objects_of(base, RIFLE_MAGAZINE);
++        create_object(base, RIFLE_MAGAZINE, weapon_at + Vec3::new(0.0, 0.0, 0.3));
++        state.0 = Some(std::time::Instant::now());
++        return;
++    };
++    if state.2 == 0 {
++        let now = objects_of(base, RIFLE_MAGAZINE);
++        if let Some(ours) = now.iter().copied().find(|o| !state.1.contains(o)) {
++            state.2 = ours;
++            tracing::info!(
++                object = format_args!("{ours:#x}"),
++                after_ms = asked.elapsed().as_millis() as u64,
++                "vr: guns: the magazine of our own is there"
++            );
++        } else {
++            static SAID: AtomicU32 = AtomicU32::new(0);
++            if asked.elapsed().as_secs() > 4 && SAID.swap(1, Ordering::Relaxed) == 0 {
++                tracing::info!(
++                    of_the_model = now.len(),
++                    "vr: guns: no magazine of our own came"
++                );
++            }
++            return;
++        }
++    }
++    let ours = state.2;
++    if !objects_of(base, RIFLE_MAGAZINE).contains(&ours) {
++        return;
++    }
++    // In the left hand, as it is drawn.
++    let Some(hand) = crate::vrhands::hand_now(0) else {
++        return;
++    };
++    let [right, forward, up] = hand.axes;
++    let (drawn_at, drawn) = hand.drawn;
++    // `VICTORY_VR_TEST_MAG_UP=<m>`: that far above the hand, to tell it
++    // from the weapon's own in a picture.
++    static RAISED: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
++        std::env::var("VICTORY_VR_TEST_MAG_UP")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(0.0)
++    });
++    let at = hand.origin + right * drawn_at.x + forward * drawn_at.y + up * (drawn_at.z + *RAISED);
++    let turned = Quat::from_axes(right, forward, up)
++        .after(drawn)
++        .normalized();
++    let mut m = [0f32; 16];
++    for (r, axis) in [
++        Vec3::new(1.0, 0.0, 0.0),
++        Vec3::new(0.0, 1.0, 0.0),
++        Vec3::new(0.0, 0.0, 1.0),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        let v = turned.rotate(axis);
++        (m[r * 4], m[r * 4 + 1], m[r * 4 + 2]) = (v.x, v.y, v.z);
++    }
++    for (i, word) in cam::pack([at.x, at.y, at.z]).into_iter().enumerate() {
++        m[12 + i] = f32::from_bits(word);
++    }
++    // The entity's own virtual setter of its matrix (physics and world
++    // matrix updated with it), as the title's callers and Menyoo use it.
++    #[repr(C, align(16))]
++    struct Rows([f32; 16]);
++    let rows = Rows(m);
++    let Some(setter) = cam::read_usize(ours)
++        .filter(|t| *t >= 0x1_0000)
++        .and_then(|t| cam::read_usize(t + 0x170))
++        .filter(|f| *f >= 0x1_0000)
++    else {
++        return;
++    };
++    // SAFETY: the object's own method, on the thread that updates the game.
++    unsafe {
++        let set: extern "system" fn(usize, *const Rows, u8, u8, u8) = std::mem::transmute(setter);
++        set(ours, &rows, 1, 1, 0);
++    }
++}
++
 +/// Once a frame of the title, on the thread that updates its camera.
 +pub(crate) fn frame(base: usize, ped: usize, clock: u32) {
 +    BASE.store(base, Ordering::Relaxed);
@@ -8837,6 +9122,9 @@ index 0000000..6cbcc63
 +            }
 +            _ => {}
 +        }
++    }
++    if STEP.load(Ordering::Relaxed) == 2 {
++        spare_magazine(base);
 +    }
 +    // `VICTORY_VR_TEST_GUN2=<weapon hash, hex>` (a test run): once the first
 +    // weapon is in the hand, a second is given and taken to the attach point
@@ -8935,10 +9223,10 @@ index 0000000..6cbcc63
 +}
 diff --git a/crates/victory-hle/src/vrhands.rs b/crates/victory-hle/src/vrhands.rs
 new file mode 100644
-index 0000000..e3701ad
+index 0000000..c2fd6e2
 --- /dev/null
 +++ b/crates/victory-hle/src/vrhands.rs
-@@ -0,0 +1,1425 @@
+@@ -0,0 +1,1465 @@
 +//! The player's arms moved to the headset's controllers (`VICTORY_VR=1`,
 +//! first person with the camera on the head bone; `VICTORY_VR_HANDS=0` leaves
 +//! the arms to the title), for build 1.0.2.1.
@@ -9329,8 +9617,11 @@ index 0000000..e3701ad
 +
 +/// One step of the reload by hand: `to_magazine` is how far the left hand
 +/// is from the magazine's place, `at_hip` whether it is down at the hip,
-+/// `squeezed` whether its grip is held.
-+fn reload_step(to_magazine: Option<f32>, at_hip: bool, squeezed: bool) {
++/// `takes` whether its grip was squeezed just now to take the magazine
++/// (not while that hand holds the weapon), `elsewhere` whether it was
++/// squeezed just now away from the magazine (the reload is given up: the
++/// hand takes hold of the weapon again).
++fn reload_step(to_magazine: Option<f32>, at_hip: bool, takes: bool, elsewhere: bool) {
 +    if victory_gpu::vr::setting("VICTORY_VR_RELOAD", 1.0, 0.0..=1.0) < 0.5 {
 +        return;
 +    }
@@ -9339,10 +9630,11 @@ index 0000000..e3701ad
 +    let by_magazine = to_magazine.is_some_and(|d| d < 0.13);
 +    let next = match reload.step {
 +        Reloading::No
-+            if by_magazine && squeezed && reload.rest_until.is_none_or(|until| now >= until) =>
++            if by_magazine && takes && reload.rest_until.is_none_or(|until| now >= until) =>
 +        {
 +            Some(Reloading::Out)
 +        }
++        Reloading::Out | Reloading::Fresh if elsewhere => Some(Reloading::No),
 +        Reloading::Out if at_hip => Some(Reloading::Fresh),
 +        Reloading::Fresh if by_magazine => {
 +            reload.press_until = Some(now + std::time::Duration::from_millis(250));
@@ -9398,12 +9690,21 @@ index 0000000..e3701ad
 +    });
 +    let hip = Vec3::new(-0.15, -0.6, -0.1);
 +    let away = Vec3::new(-0.25, -0.3, -0.4);
++    // Its grip is squeezed once it is at the magazine and let go when it
++    // is done.
++    TEST_SQUEEZE.store(
++        (0.3..4.5).contains(&t) && magazine.is_some(),
++        Ordering::Relaxed,
++    );
 +    Some(match (t, magazine) {
 +        (t, Some(magazine)) if t < 1.5 || (3.0..4.5).contains(&t) => magazine,
 +        (t, _) if (1.5..3.0).contains(&t) => hip,
 +        _ => away,
 +    })
 +}
++
++/// Whether the reload test's left hand squeezes its grip now.
++static TEST_SQUEEZE: AtomicBool = AtomicBool::new(false);
 +
 +/// `VICTORY_VR_TEST_TWO_HANDS=1` (a test run): both stand-in hands are on
 +/// the weapon, the left one's grip button held.
@@ -9453,7 +9754,7 @@ index 0000000..e3701ad
 +            (left.pos - place).length()
 +        });
 +        let squeezed = victory_gpu::vr::pad()
-+            .map_or(test_both() || test_reload().is_some(), |pad| {
++            .map_or(test_both() || TEST_SQUEEZE.load(Ordering::Relaxed), |pad| {
 +                pad.left_grip > 0.5
 +            });
 +        // The reload by hand: the magazine's place as the head sees it, and
@@ -9465,20 +9766,47 @@ index 0000000..e3701ad
 +                + top * at.dot(up);
 +            (left.pos - place).length()
 +        });
-+        reload_step(
-+            to_magazine,
-+            left.pos.y < -0.42 && left.pos.z > -0.35,
-+            squeezed,
-+        );
-+        if RELOAD.lock().unwrap_or_else(|e| e.into_inner()).step != Reloading::No
-+            || to_magazine.is_some_and(|d| d < 0.13)
-+        {
-+            // The hand is at the magazine or on its way: not on the fore-end.
-+            return None;
-+        }
 +        near = (along > 0.10 && beside < 0.12 && reach.length() < 0.9)
 +            || to_place.is_some_and(|d| d < 0.16);
 +        let held = SUPPORTED.load(Ordering::Relaxed);
++        // The grip squeezed just now.
++        static WAS: AtomicBool = AtomicBool::new(false);
++        let was = WAS.swap(squeezed, Ordering::Relaxed);
++        let begins = squeezed && !was;
++        // A hand that holds the weapon keeps hold of it wherever it goes
++        // (a pistol's magazine is in the grip both hands are on): the
++        // magazine is taken only by a hand that squeezes at it, nearer to
++        // it than to its place on the weapon.
++        let by_magazine = to_magazine.is_some_and(|d| d < 0.13);
++        // Where the two places are well apart on the weapon (a long gun)
++        // a squeeze between them is for the magazine.
++        let apart = crate::vrguns::support_in_weapon()
++            .zip(crate::vrguns::magazine_at())
++            .is_some_and(|((_, place), magazine)| (place - magazine).length() > 0.10);
++        let margin = if apart { 0.05 } else { 0.0 };
++        let at_magazine = by_magazine
++            && to_place.is_none_or(|place| to_magazine.is_some_and(|d| d <= place + margin));
++        if begins {
++            tracing::info!(
++                to_magazine = ?to_magazine,
++                to_place = ?to_place,
++                along_barrel = along,
++                beside_barrel = beside,
++                holds = held,
++                for_magazine = at_magazine,
++                "vr: guns: the left grip is squeezed with a weapon in the right hand"
++            );
++        }
++        reload_step(
++            to_magazine,
++            left.pos.y < -0.42 && left.pos.z > -0.35,
++            begins && !held && at_magazine,
++            begins && !by_magazine && near,
++        );
++        if RELOAD.lock().unwrap_or_else(|e| e.into_inner()).step != Reloading::No {
++            // The hand has the magazine: not on the weapon.
++            return None;
++        }
 +        if !squeezed || !(held || near) {
 +            return None;
 +        }
@@ -11501,7 +11829,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..89c8d35 100644
+index cd346d4..665d537 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -11611,7 +11939,7 @@ index cd346d4..89c8d35 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,192 @@ VICTORY_LOG=info
+@@ -518,6 +611,210 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -11641,7 +11969,7 @@ index cd346d4..89c8d35 100644
 +
 +# The game's field of view in first person, in degrees from top to bottom.
 +# 96 is what a Quest 3 shows; lower it for speed, raise it if a black bar
-+# shows at the bottom. Applies at once. In play: right grip held, B and A.
++# shows at the bottom. Applies at once.
 +# choices: 60|70|80|90|96|104|112|120
 +# label: VR field of view
 +VICTORY_VR_GAME_FOV=96
@@ -11653,9 +11981,29 @@ index cd346d4..89c8d35 100644
 +# label: VR zoom
 +VICTORY_VR_ZOOM=1
 +
++# How bright the game's picture is in the headset. A headset's screens fill
++# the whole view, so daylight glares more than on a monitor: lower it if the
++# picture is too bright to make things out, raise it if it is dull. Applies
++# at once.
++# choices: 0.6|0.7|0.75|0.8|0.85|0.9|1|1.1
++# label: VR brightness
++VICTORY_VR_BRIGHTNESS=0.85
++
++# The picture's contrast in the headset. Higher makes dark and light stand
++# further apart. Applies at once.
++# choices: 0.9|1|1.05|1.1|1.15|1.2|1.3
++# label: VR contrast
++VICTORY_VR_CONTRAST=1.05
++
++# How much the picture is sharpened in the headset (0: not at all). Higher
++# makes edges, signs and far things crisper; too high looks grainy. Applies
++# at once.
++# choices: 0|0.25|0.5|0.75|1
++# label: VR sharpening
++VICTORY_VR_SHARPEN=0.5
++
 +# The size of the interface in the headset, as a part of the picture's size.
-+# It is drawn around the middle of the view. Applies at once. In play: right
-+# grip held, Y and X.
++# It is drawn around the middle of the view. Applies at once.
 +# choices: 0.2|0.24|0.28|0.34|0.4|0.5|0.6|0.8|1.0
 +# label: VR interface height
 +VICTORY_VR_UI_SCALE=0.28
@@ -11736,13 +12084,11 @@ index cd346d4..89c8d35 100644
 +VICTORY_VR_FIRST_PERSON=1
 +
 +# Metres from the head bone up to the eyes, and ahead of it. Applies at once.
-+# In play: right grip held, right stick.
 +# choices: 0.0|0.04|0.08|0.12|0.16
 +# label: VR eyes above the head bone
 +VICTORY_VR_HEAD_UP=0.08
 +
-+# Metres from the head bone ahead to the eyes. Applies at once. In play:
-+# right grip held, right stick.
++# Metres from the head bone ahead to the eyes. Applies at once.
 +# choices: 0.0|0.05|0.09|0.13|0.17|0.21|0.25
 +# label: VR eyes ahead of the head bone
 +VICTORY_VR_HEAD_FORWARD=0.13
@@ -11805,10 +12151,10 @@ index cd346d4..89c8d35 100644
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..77978c9 100755
+index f8adb10..dced265 100755
 --- a/run.sh
 +++ b/run.sh
-@@ -130,6 +130,53 @@ if [ -f "$root/run.conf" ]; then
+@@ -130,6 +130,56 @@ if [ -f "$root/run.conf" ]; then
  fi
  export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
  for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
@@ -11840,6 +12186,9 @@ index f8adb10..77978c9 100755
 +      [ -e "$vr_active" ] || [ "${VICTORY_VR_TEST:-}" = 1 ] || [ "${VICTORY_VR_MIRROR:-}" = 1 ] || stop "VR: no OpenXR runtime is active for this user" "Start WiVRn (or another runtime) and connect the headset first, or take VICTORY_VR out."
 +      mkdir -p "$WINEPREFIX/drive_c/openxr" && cp -f "$vr_bridge" "$WINEPREFIX/drive_c/openxr/wineopenxr64.json"
 +      export VICTORY_VR_LOADER=$(win "$vr_loader")
++      # A test run never goes to a headset, even with a runtime running (a headset left
++      # connected would give it its own head and controllers, and show the test in it).
++      if [ "${VICTORY_VR_TEST:-}" = 1 ]; then export XR_RUNTIME_JSON=/nonexistent; fi
 +      # Menyoo (the mod menu) is loaded with VR as without (VICTORY_VR_MENYOO=0: not): its
 +      # menu opens with the right grip held and the left stick pushed left. Its own
 +      # first-person and camera options are not for VR, which places the camera itself.
@@ -11862,7 +12211,7 @@ index f8adb10..77978c9 100755
  # Hardware ray tracing (DXR 1.1) is the default RT path; VICTORY_HW_RT=0 falls
  # back to software RT, and GPUs lacking DXR 1.1 fall back automatically inside victory.exe.
  if [ "${VICTORY_HW_RT:-1}" != 0 ]; then
-@@ -213,7 +260,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -213,7 +263,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
    if [ "${BENCH_USE_CONF:-0}" != 1 ]; then
      unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
        VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
@@ -11872,7 +12221,7 @@ index f8adb10..77978c9 100755
      if [ "$bench_profile" = buildwatch ]; then
        export CONSOLE=series-x VICTORY_FSR=quality VICTORY_OUTPUT=2560x1440 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
      else
-@@ -242,6 +290,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -242,6 +293,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
  fi
  source "$root/tools/ui-plane-default.sh"
  ui_plane_default "$mode" "$bench"
@@ -11972,7 +12321,7 @@ index f8adb10..77978c9 100755
  if [ "${VICTORY_FIDELITYFX_FRAMEGEN:-}" = 1 ] && [ "$mode" = play ] && [ ! -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ]; then
    stop "frame generation is not installed" "Run ./setup.sh fsr4 in $root, then start again. (Or take VICTORY_FIDELITYFX_FRAMEGEN out of run.conf.)"
  fi
-@@ -320,7 +461,22 @@ case "${STEAM_UID_MAP:-auto}" in
+@@ -320,7 +464,22 @@ case "${STEAM_UID_MAP:-auto}" in
      ;;
    *) echo "STEAM_UID_MAP must be auto, 0 or 1." >&2; exit 1;;
  esac

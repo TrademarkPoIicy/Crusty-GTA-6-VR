@@ -17,7 +17,7 @@ an instance of the game runs.
 - `crates/victory-hle/src/vrcam.rs`: detour of the camera-update function; first person (camera at the player's
   position + eye height, ahead along the heading), wide field of view, per-eye shift.
 - `crates/victory-hle/src/modules/gameinput.rs`: controllers as the first pad (also through XInput); right stick
-  button toggles first person; right grip held: left stick is the D-pad, right stick moves the eyes.
+  button toggles first person; right grip held (no weapon in the hand): left stick is the D-pad.
 - Self-runs are allowed by the user since 2026-12-12 (press A at the start screen: `VICTORY_AUTO_ENTER=1`).
 - `run.sh`: `VICTORY_VR=1` block (bridge manifest into the prefix, loader path; MAKO, frame generation, NR and
   Menyoo off for the run). Without VR the runtime is hidden (`XR_RUNTIME_JSON=/nonexistent`).
@@ -52,7 +52,7 @@ an instance of the game runs.
    skeleton is `*(*(owner+0x80)+0x40)`; the head bone is `SKEL_Head` (index 218) by `0x746e0`. A self-run
    (`VICTORY_VR_TEST=1 VICTORY_AUTO_ENTER=1 VICTORY_BENCH_ROUTE=downtown`) logs "the player's skeleton is
    found" and "head bone: followed". What it looks like in the headset is for the user to say; the eye offset
-   from the bone is `VICTORY_VR_HEAD_UP` / `VICTORY_VR_HEAD_FORWARD` (right grip + right stick in play).
+   from the bone is `VICTORY_VR_HEAD_UP` / `VICTORY_VR_HEAD_FORWARD`.
    The player's ped is not the entity the ped skinning function (`0x355b170`) takes, and the entity block
    look-up `0x4eaa5c0` does not know its id: neither leads to the skeleton.
 2. Hands: written 2026-12-12 (`crates/victory-hle/src/vrhands.rs`), seen working only in the log so far.
@@ -290,3 +290,28 @@ an instance of the game runs.
   They are now taken only while the barrel is within about 18 degrees of `vrcam::title_aim()`.
 - To judge a hold: `VICTORY_VR_TEST_CAM=0.75,0.8,0.2,0.3` (from the right, ahead), once with `VICTORY_VR_HANDS=0`
   (the title's own hold) and once with the hands on.
+
+## The right grip on a weapon, the grip against the reload, the picture's look (2026-12-13)
+
+- From a headset session's log: with a weapon in the right hand the right grip is held as a matter of course, and
+  it was still the old modifier (right stick: eyes up and ahead; buttons: interface size and field of view; left
+  stick: D-pad; sticks and A/B/X/Y not passed on). The eyes went from 0.13 m to 0.75 m ahead of the head bone in two
+  seconds, the hands with them, out of the arms' reach: the weapon hung behind. The adjustments in play are gone
+  (the VR menu has those rows); while `vrguns::armed()` the right grip is no modifier and no right shoulder. Right
+  grip with the menu button still opens the VR menu. Unarmed, right grip + left stick is still the D-pad.
+- A pistol held with both hands lost the left hand after one to three seconds: its magazine is in the grip, the
+  reload by hand began whenever the squeezed hand was within 13 cm of it, and held the hand off the weapon for up to
+  10 s. Now a hand that holds the weapon keeps hold; the magazine is taken only by a fresh squeeze at it (nearer to
+  it than to the hand's place on the weapon, with 5 cm in the magazine's favour where the two are over 10 cm
+  apart), and a fresh squeeze on the weapon gives a begun reload up. Each squeeze is logged ("the left grip is
+  squeezed with a weapon in the right hand").
+- The left hand's place on a weapon is taken once, in the title's real aim (it used to follow the title's own
+  reload to the magazine).
+- The headset's picture: `VICTORY_VR_BRIGHTNESS` (0.85), `VICTORY_VR_CONTRAST` (1.05), `VICTORY_VR_SHARPEN` (0.5),
+  applied to the game's picture only, in the eye pass (rows in the VR menu). In a test picture the headset's
+  half is 0.80 of the window's mean light. Not seen in a headset.
+- Measured in a headset session: the headset shows 60 pictures a second, the game makes 18 to 26 (FSR quality,
+  1706x960 to 2560x1440, hardware ray tracing on). That frame rate, more than the picture's size, is what is left
+  to gain.
+- A test run (`VICTORY_VR_TEST=1`) no longer goes to a headset left connected (`XR_RUNTIME_JSON=/nonexistent`).
+- The release binary's stamp is of the commit checked out: commit first, then build, or `run.sh` refuses to start.
