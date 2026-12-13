@@ -364,3 +364,8 @@ an instance of the game runs.
   before, 64 with frame generation): one image of the swap chain is in flight at a time, released at the first
   headset frame after its copy has run behind the game's own work on the queue, and only then is the next
   acquired. Frame generation adds nothing in the headset until that is changed.
+- Still in the headset after that: with the mod menu open only "its background" showed in the middle, not the
+  menu. With it closed a test run's picture (4K, frame generation) has nothing there. Not found: no picture of the
+  open menu under frame generation could be made (the desktop refuses screenshots, the test's shortcut opened
+  Menyoo in one run of four, the window's mirror saves nothing in play). Frame generation for the headset is now
+  off unless `VICTORY_VR_FRAMEGEN=1`, so the mod menu's layer comes from the plain present as before it.

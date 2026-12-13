@@ -6074,7 +6074,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..04f114f 100644
+index fb24983..adb0f3f 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -6145,7 +6145,7 @@ index fb24983..04f114f 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,315 @@ mod host {
+@@ -2301,8 +2307,324 @@ mod host {
          }
      }
  
@@ -6198,11 +6198,20 @@ index fb24983..04f114f 100644
 +            std::env::var_os("VICTORY_VR_TEST_MODMENU").is_some_and(|v| v == "1")
 +        });
 +        if *TEST_MODMENU {
-+            static BEGAN: std::sync::LazyLock<std::time::Instant> =
-+                std::sync::LazyLock::new(std::time::Instant::now);
-+            let t = BEGAN.elapsed().as_millis();
++            // Counted from when the title is in play.
++            static BEGAN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
++            let t = crate::vrcam::following()
++                .then(|| {
++                    BEGAN
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .get_or_insert_with(std::time::Instant::now)
++                        .elapsed()
++                        .as_millis()
++                })
++                .unwrap_or(0);
 +            return Some(PadState {
-+                buttons: if (12_000..12_400).contains(&t) {
++                buttons: if (12_000..13_500).contains(&t) {
 +                    RIGHT_SHOULDER | LEFT
 +                } else {
 +                    0
@@ -6461,7 +6470,7 @@ index fb24983..04f114f 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2624,24 @@ mod host {
+@@ -2311,13 +2633,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6489,7 +6498,7 @@ index fb24983..04f114f 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2916,10 @@ mod host {
+@@ -2592,7 +2925,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6732,10 +6741,10 @@ index 670c377..9c49f8b 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..96bd70a
+index 0000000..af23d0f
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1124 @@
+@@ -0,0 +1,1129 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -6971,6 +6980,11 @@ index 0000000..96bd70a
 +static HEAD_LOOKED: AtomicU32 = AtomicU32::new(0);
 +/// Whether the camera followed the head bone last frame.
 +static FOLLOWING: AtomicBool = AtomicBool::new(false);
++
++/// Whether the camera follows the player's head bone (the title is in play).
++pub(crate) fn following() -> bool {
++    FOLLOWING.load(Ordering::Relaxed)
++}
 +/// The player's ped, its skeleton and the head bone's index while the camera
 +/// follows the head bone (zero otherwise), for the hands (`crate::vrhands`).
 +pub(crate) static PLAYER_PED: AtomicUsize = AtomicUsize::new(0);
@@ -12059,7 +12073,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..d648e68 100644
+index cd346d4..c53cfe9 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -12169,7 +12183,7 @@ index cd346d4..d648e68 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,236 @@ VICTORY_LOG=info
+@@ -518,6 +611,237 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12218,10 +12232,11 @@ index cd346d4..d648e68 100644
 +VICTORY_VR_SHARP=1
 +
 +# Frame generation in the headset: a generated picture between every two real
-+# ones (AMD's, with FSR 4 on), so the headset gets twice the pictures the game
-+# draws. Switch it off if moving things smear. Applies at the next start.
-+# label: VR frame generation
-+VICTORY_VR_FRAMEGEN=1
++# ones (AMD's, with FSR 4 on). Off by default: the headset does not yet take
++# more pictures a second with it, and the mod menu does not show right while
++# it is on. Applies at the next start.
++# label: VR frame generation (experimental)
++VICTORY_VR_FRAMEGEN=0
 +
 +# How bright the game's picture is in the headset. A headset's screens fill
 +# the whole view, so daylight glares more than on a monitor: lower it if the
@@ -12407,10 +12422,10 @@ index cd346d4..d648e68 100644
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..74a9777 100755
+index f8adb10..b2ea867 100755
 --- a/run.sh
 +++ b/run.sh
-@@ -130,6 +130,78 @@ if [ -f "$root/run.conf" ]; then
+@@ -130,6 +130,79 @@ if [ -f "$root/run.conf" ]; then
  fi
  export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
  for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
@@ -12460,9 +12475,10 @@ index f8adb10..74a9777 100755
 +      # queue (the direct kind: each generated picture is presented as a real one is, so it
 +      # goes to the headset too). MAKO's works on the window's swap chain alone and stays off.
 +      vr_off="VICTORY_MAKO VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FIDELITYFX_FRAMEGEN_DIRECT VICTORY_NR"
-+      # On unless VICTORY_VR_FRAMEGEN=0, where it is installed and FSR 4 is on (it works on
-+      # FSR's frames).
-+      if [ "${VICTORY_VR_FRAMEGEN:-1}" != 0 ]; then
++      # Only with VICTORY_VR_FRAMEGEN=1, where it is installed and FSR 4 is on (it works on
++      # FSR's frames). Off otherwise: the headset takes about 23 pictures a second whatever
++      # is presented, and with it a mod menu's picture is not shown right.
++      if [ "${VICTORY_VR_FRAMEGEN:-0}" = 1 ]; then
 +        if [ -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ] && [ -n "${VICTORY_FSR:-}" ]; then
 +          export VICTORY_FIDELITYFX_FRAMEGEN=1 VICTORY_FIDELITYFX_FRAMEGEN_DIRECT=1
 +          vr_off="VICTORY_MAKO VICTORY_NR"
@@ -12489,7 +12505,7 @@ index f8adb10..74a9777 100755
  # Hardware ray tracing (DXR 1.1) is the default RT path; VICTORY_HW_RT=0 falls
  # back to software RT, and GPUs lacking DXR 1.1 fall back automatically inside victory.exe.
  if [ "${VICTORY_HW_RT:-1}" != 0 ]; then
-@@ -213,7 +285,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -213,7 +286,8 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
    if [ "${BENCH_USE_CONF:-0}" != 1 ]; then
      unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
        VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
@@ -12499,7 +12515,7 @@ index f8adb10..74a9777 100755
      if [ "$bench_profile" = buildwatch ]; then
        export CONSOLE=series-x VICTORY_FSR=quality VICTORY_OUTPUT=2560x1440 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
      else
-@@ -242,6 +315,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+@@ -242,6 +316,99 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
  fi
  source "$root/tools/ui-plane-default.sh"
  ui_plane_default "$mode" "$bench"
@@ -12599,7 +12615,7 @@ index f8adb10..74a9777 100755
  if [ "${VICTORY_FIDELITYFX_FRAMEGEN:-}" = 1 ] && [ "$mode" = play ] && [ ! -f "$root/deps/fsr4/amd_fidelityfx_framegeneration_dx12.dll" ]; then
    stop "frame generation is not installed" "Run ./setup.sh fsr4 in $root, then start again. (Or take VICTORY_FIDELITYFX_FRAMEGEN out of run.conf.)"
  fi
-@@ -320,7 +486,22 @@ case "${STEAM_UID_MAP:-auto}" in
+@@ -320,7 +487,22 @@ case "${STEAM_UID_MAP:-auto}" in
      ;;
    *) echo "STEAM_UID_MAP must be auto, 0 or 1." >&2; exit 1;;
  esac
