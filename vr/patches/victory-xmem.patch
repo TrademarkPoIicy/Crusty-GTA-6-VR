@@ -7608,10 +7608,10 @@ index 0000000..96bd70a
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..1a06c33
+index 0000000..6cbcc63
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1300 @@
+@@ -0,0 +1,1321 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7976,8 +7976,29 @@ index 0000000..1a06c33
 +    grip.worst_degrees = grip.worst_degrees.max(degrees);
 +    // The slow average the next samples are held against.
 +    grip.place = grip.place + (place - grip.place) * 0.05;
++    // Its rotation too (a grip taken anew is a new average, not a
++    // movement ever after): a twentieth of the way each time, or all the
++    // way when it is far off.
 +    if degrees > 20.0 {
 +        grip.turn = turn;
++    } else {
++        let sign = if grip.turn.x * turn.x
++            + grip.turn.y * turn.y
++            + grip.turn.z * turn.z
++            + grip.turn.w * turn.w
++            < 0.0
++        {
++            -1.0
++        } else {
++            1.0
++        };
++        grip.turn = Quat {
++            x: grip.turn.x + (turn.x * sign - grip.turn.x) * 0.05,
++            y: grip.turn.y + (turn.y * sign - grip.turn.y) * 0.05,
++            z: grip.turn.z + (turn.z * sign - grip.turn.z) * 0.05,
++            w: grip.turn.w + (turn.w * sign - grip.turn.w) * 0.05,
++        }
++        .normalized();
 +    }
 +    if grip.said.elapsed().as_secs() >= 2 {
 +        tracing::info!(
