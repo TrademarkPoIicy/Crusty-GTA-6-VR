@@ -315,3 +315,16 @@ an instance of the game runs.
   to gain.
 - A test run (`VICTORY_VR_TEST=1`) no longer goes to a headset left connected (`XR_RUNTIME_JSON=/nonexistent`).
 - The release binary's stamp is of the commit checked out: commit first, then build, or `run.sh` refuses to start.
+
+## The mod menu from the controllers and in the middle of the view (2026-12-13)
+
+- Menyoo opens on the right shoulder with D-pad left, and that chord pressed again closes it; it does not say
+  whether it is open. Both sticks pressed in send the chord. The right stick alone pressed in and held makes the
+  left stick the D-pad with no shoulder (to move through the menu: left in the menu would be the chord again). The
+  right grip does this only without a weapon in the hand.
+- Menyoo draws at the window's left edge; the whole window used to be shown as a menu-sized box, which put the menu
+  far to the left of the view. Now only the window's left part (`VICTORY_VR_MODMENU_PART`, 0.42) is shown, in the
+  middle, `VICTORY_VR_MODMENU_SIZE` (1.3) times a menu's size. Not seen in a picture: a test run's headset picture
+  has no overlay in it.
+- `VR_TEST_MENYOO=1 tools/vr-test.sh ... VICTORY_VR_TEST_MODMENU=1` loads Menyoo in a test run and presses the
+  chord at the twelfth second (Menyoo's log then says its open menu was drawn).

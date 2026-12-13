@@ -1264,10 +1264,10 @@ index 24bd125..49696f9 100644
          }
 diff --git a/crates/victory-gpu/src/host/vr.rs b/crates/victory-gpu/src/host/vr.rs
 new file mode 100644
-index 0000000..feb0e83
+index 0000000..734288e
 --- /dev/null
 +++ b/crates/victory-gpu/src/host/vr.rs
-@@ -0,0 +1,1683 @@
+@@ -0,0 +1,1701 @@
 +//! The presented frame into the headset session's image (`VICTORY_VR=1`,
 +//! [`crate::vr`]): work of the host's own, submitted like the present's.
 +//!
@@ -1359,6 +1359,11 @@ index 0000000..feb0e83
 +            uv = to_view.xy + v.uv * depth_scale;
 +        }
 +    }
++    if (pad > 2.5 && units > 0.5) {
++        // Only a part of the window (where a mod menu is drawn), from
++        // to_view.xy, depth_scale wide and high.
++        uv = to_view.xy + v.uv * depth_scale;
++    }
 +    if (has_depth > 0.5) {
 +        // The camera pixel c that lands here: c + offset(c) = uv.
 +        float x = uv.x;
@@ -1398,8 +1403,8 @@ index 0000000..feb0e83
 +        // What something else drew over the window's picture after it was
 +        // made (a mod menu's overlay): the pixels that differ from the
 +        // picture as it was, which the second texture holds.
-+        float was = depth.SampleLevel(exact, v.uv, 0);
-+        float now = frame.SampleLevel(exact, v.uv, 0).r;
++        float was = depth.SampleLevel(exact, uv, 0);
++        float now = frame.SampleLevel(exact, uv, 0).r;
 +        float changed = step(0.012, abs(now - was));
 +        return float4(c.rgb * changed, changed);
 +    }
@@ -1746,6 +1751,19 @@ index 0000000..feb0e83
 +            },
 +            None => constants,
 +        };
++        // A mod menu is drawn at the window's left: that part of the window
++        // alone is shown, in the middle of the view.
++        let part = crate::vr::mod_menu_part();
++        let constants = if was.is_some() {
++            EyeConstants {
++                units: 1.0,
++                to_view: [0.0, 0.0, 0.0],
++                depth_scale: [part, 1.0],
++                ..constants
++            }
++        } else {
++            constants
++        };
 +        // The interface's views are the fifth and sixth, the menu's the last two.
 +        let first_view = match (was, menu) {
 +            (Some(_), _) => 8,
@@ -1773,8 +1791,8 @@ index 0000000..feb0e83
 +            // What is drawn over the window (a mod menu) is as large as a
 +            // menu of the title's; the title's interface has its own place.
 +            None if was.is_some() => (
-+                width as f32 * crate::vr::menu_box()[0],
-+                height as f32 * crate::vr::menu_box()[1],
++                width as f32 * crate::vr::menu_box()[0] * part * crate::vr::mod_menu_size(),
++                height as f32 * crate::vr::menu_box()[1] * crate::vr::mod_menu_size(),
 +            ),
 +            None => (
 +                width as f32 * crate::vr::interface_box()[0],
@@ -3448,10 +3466,10 @@ index 0000000..5ea528d
 +}
 diff --git a/crates/victory-gpu/src/vr.rs b/crates/victory-gpu/src/vr.rs
 new file mode 100644
-index 0000000..42791d8
+index 0000000..2f7b42c
 --- /dev/null
 +++ b/crates/victory-gpu/src/vr.rs
-@@ -0,0 +1,1926 @@
+@@ -0,0 +1,1939 @@
 +//! Headset output and tracking (`VICTORY_VR=1`, off by default).
 +//!
 +//! With the switch off nothing here runs: no library is opened, no thread
@@ -3907,6 +3925,19 @@ index 0000000..42791d8
 +        setting("VICTORY_VR_MENU_SCALE", 0.5, 0.15..=1.0),
 +        0.0,
 +    ]
++}
++
++/// The part of the window's width, from its left, that a mod menu is drawn
++/// in (`VICTORY_VR_MODMENU_PART`, default 0.42): that part alone is shown in
++/// the headset, in the middle of the view.
++pub(crate) fn mod_menu_part() -> f32 {
++    setting("VICTORY_VR_MODMENU_PART", 0.42, 0.15..=1.0)
++}
++
++/// How large a mod menu is in the headset, as a multiple of a menu of the
++/// title's (`VICTORY_VR_MODMENU_SIZE`, default 1.3).
++pub(crate) fn mod_menu_size() -> f32 {
++    setting("VICTORY_VR_MODMENU_SIZE", 1.3, 0.5..=2.0)
 +}
 +
 +pub(crate) fn map_zone() -> Option<([f32; 4], [f32; 3])> {
@@ -5894,7 +5925,7 @@ index 48f2d1e..b38723e 100644
              .as_deref()
              .is_some_and(|n| is_fsr_4_1(n) || n.starts_with("3.1."))
 diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
-index fb24983..29111ce 100644
+index fb24983..72c79e6 100644
 --- a/crates/victory-hle/src/modules/gameinput.rs
 +++ b/crates/victory-hle/src/modules/gameinput.rs
 @@ -1371,12 +1371,8 @@ impl State {
@@ -5965,7 +5996,7 @@ index fb24983..29111ce 100644
                          }
                      }
                  });
-@@ -2301,8 +2307,265 @@ mod host {
+@@ -2301,8 +2307,292 @@ mod host {
          }
      }
  
@@ -6005,6 +6036,25 @@ index fb24983..29111ce 100644
 +            return Some(PadState {
 +                buttons: if t >= 10 && t % 8 < 4 {
 +                    LEFT_SHOULDER
++                } else {
++                    0
++                },
++                ..PadState::default()
++            });
++        }
++        // `VICTORY_VR_TEST_MODMENU=1` (a test run): the mod menu's shortcut
++        // (the right shoulder with D-pad left) is held for a moment at the
++        // twelfth second, so the menu opens and stays open.
++        static TEST_MODMENU: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("VICTORY_VR_TEST_MODMENU").is_some_and(|v| v == "1")
++        });
++        if *TEST_MODMENU {
++            static BEGAN: std::sync::LazyLock<std::time::Instant> =
++                std::sync::LazyLock::new(std::time::Instant::now);
++            let t = BEGAN.elapsed().as_millis();
++            return Some(PadState {
++                buttons: if (12_000..12_400).contains(&t) {
++                    RIGHT_SHOULDER | LEFT
 +                } else {
 +                    0
 +                },
@@ -6061,7 +6111,15 @@ index fb24983..29111ce 100644
 +        // stick and the buttons: held on a weapon that moved the eyes away
 +        // from the body by accident; the VR settings menu has those.)
 +        let armed = crate::vrguns::armed();
-+        let dpad = vr.right_grip > 0.5 && !armed;
++        // With or without a weapon: both sticks pressed in are the mod
++        // menu's shortcut (the right shoulder with D-pad left), and the
++        // right stick alone pressed in and held makes the left stick the
++        // D-pad (to move through that menu: A selects, B goes back; with
++        // no shoulder, or left in the menu would be its shortcut again).
++        let chord = vr.right_stick_click && vr.left_stick_click;
++        let stick_pad = vr.right_stick_click && !chord;
++        let grip_pad = vr.right_grip > 0.5 && !armed;
++        let dpad = grip_pad || stick_pad;
 +        let menu_grip = vr.right_grip > 0.5;
 +        let buttons = [
 +            (vr.a && !dpad, A),
@@ -6078,11 +6136,11 @@ index fb24983..29111ce 100644
 +            ),
 +            // The reload by hand presses the title's reload button.
 +            (crate::vrhands::reload_press(), B),
-+            (dpad, RIGHT_SHOULDER),
++            (grip_pad || chord, RIGHT_SHOULDER),
 +            // Also pressed for the player when they crouch or stand up
 +            // (`crate::vrcam`, by the headset's height).
 +            (
-+                vr.left_stick_click || crate::vrcam::crouch_pressed(),
++                (vr.left_stick_click && !vr.right_stick_click) || crate::vrcam::crouch_pressed(),
 +                LEFT_STICK,
 +            ),
 +            // The controllers have no D-pad: while the right grip is held
@@ -6091,7 +6149,7 @@ index fb24983..29111ce 100644
 +            // Menyoo's menu shortcut.
 +            (dpad && vr.left_stick[1] > 0.6, UP),
 +            (dpad && vr.left_stick[1] < -0.6, DOWN),
-+            (dpad && vr.left_stick[0] < -0.6, LEFT),
++            ((dpad && vr.left_stick[0] < -0.6) || chord, LEFT),
 +            (dpad && vr.left_stick[0] > 0.6, RIGHT),
 +        ];
 +        Some(PadState {
@@ -6231,7 +6289,7 @@ index fb24983..29111ce 100644
              #[allow(unused_mut)]
              let mut pad = match self.xinput(slot) {
                  Some(pad) => {
-@@ -2311,13 +2574,24 @@ mod host {
+@@ -2311,13 +2601,24 @@ mod host {
                      self.hid_slots[slot].store(0, Ordering::Release);
                      pad
                  }
@@ -6259,7 +6317,7 @@ index fb24983..29111ce 100644
              }
              // The scripted keys (`VICTORY_KEYS`) also press the first
              // pad's buttons, by the stand-in pad's table: with a real pad
-@@ -2592,7 +2866,10 @@ mod host {
+@@ -2592,7 +2893,10 @@ mod host {
          let mut held = Vec::new();
          if let Some(path) = &*FILE {
              let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -11829,7 +11887,7 @@ index 4b0923d..0c295e7 100644
          key="VICTORY_UI_PLANE",
          title="Separate 4K HUD Plane",
 diff --git a/run.conf.default b/run.conf.default
-index cd346d4..665d537 100644
+index cd346d4..12941ed 100644
 --- a/run.conf.default
 +++ b/run.conf.default
 @@ -15,6 +15,18 @@
@@ -11939,7 +11997,7 @@ index cd346d4..665d537 100644
  # Separate 4K HUD plane, including with host FSR. Automatic for ordinary
  # Series X 1440p play; 0 opts out. Set 3840x2160 explicitly for frame generation.
  # choices: 3840x2160|0
-@@ -518,6 +611,210 @@ VICTORY_LOG=info
+@@ -518,6 +611,224 @@ VICTORY_LOG=info
  # label: Log present timing
  VICTORY_PRESENT_TIMING=
  
@@ -12143,15 +12201,29 @@ index cd346d4..665d537 100644
 +VICTORY_VR_TURN_SPEED=120
 +
 +# Load the Menyoo mod menu in VR too (needs VICTORY_MENYOO set, as without VR).
-+# Right grip held + left stick left opens it. Applies at the next start.
++# In the headset: press both sticks in together to open or close it; hold the
++# right stick pressed in and use the left stick to move through it, A to
++# select, B to go back. Applies at the next start.
 +# label: VR mod menu (Menyoo)
 +VICTORY_VR_MENYOO=1
++
++# The part of the window's width, from its left edge, the mod menu is drawn
++# in: that part alone is shown in the headset, in the middle of the view.
++# Raise it if the menu's right side is cut off. Applies at once.
++# choices: 0.3|0.36|0.42|0.5|0.6|1
++# label: VR mod menu: part of the window
++VICTORY_VR_MODMENU_PART=0.42
++
++# How large the mod menu is in the headset. Applies at once.
++# choices: 0.8|1|1.15|1.3|1.5|1.75
++# label: VR mod menu size
++VICTORY_VR_MODMENU_SIZE=1.3
 +
  # group: Menu
  
  # Performance panel (F3 hides it, Shift+F3 steps through modes, F3+Arrows moves
 diff --git a/run.sh b/run.sh
-index f8adb10..dced265 100755
+index f8adb10..3bee297 100755
 --- a/run.sh
 +++ b/run.sh
 @@ -130,6 +130,56 @@ if [ -f "$root/run.conf" ]; then
@@ -12260,7 +12332,7 @@ index f8adb10..dced265 100755
 +#    put its optiscaler route into (VICTORY_NR_DIR, else local/nr). OptiScaler makes the FSR
 +#    context itself (VICTORY_FSR_PROXY, fidelityfx.rs); the F3 panel reads NR's files there (nr.rs).
 +#  - VICTORY_MENYOO=<folder>: Menyoo DX12 (a mod menu), the folder with its dxgi.dll and menyooStuff/.
-+if [ "$mode" = play ] && [ -z "${EXE:-}" ]; then
++if [ "$mode" = play ] && { [ -z "${EXE:-}" ] || [ "${VR_TEST_MENYOO:-}" = 1 ]; }; then
 +  if [ "${VICTORY_NR:-}" = 1 ]; then
 +    nr=${VICTORY_NR_DIR:-$state/nr}
 +    if [ ! -f "$nr/dxgi.dll" ] || [ ! -f "$nr/OptiScaler/plugins/dlssnr-amd.asi" ]; then
@@ -12347,10 +12419,10 @@ index f8adb10..dced265 100755
  if [ "$code" -eq 53 ]; then
 diff --git a/tools/vr-test.sh b/tools/vr-test.sh
 new file mode 100755
-index 0000000..3ff4147
+index 0000000..be2bf31
 --- /dev/null
 +++ b/tools/vr-test.sh
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +#!/usr/bin/env bash
 +# An unattended VR test run: starts the diagnostics build with stand-in hands
 +# (VICTORY_VR_TEST=1, no headset needed), presses A at the start screen, saves
@@ -12366,6 +12438,7 @@ index 0000000..3ff4147
 +#   VICTORY_VR_TEST_CROUCH=1      crouch and stand every four seconds
 +#   VICTORY_VR_TEST_GUN=<hash>    give the player that weapon (7f0243fe: pistol)
 +#   VICTORY_BENCH_ROUTE=downtown  the benchmark's route (ends up in a car)
++#   VR_TEST_MENYOO=1 (before the command) loads the mod menu; VICTORY_VR_TEST_MODMENU=1 opens it
 +set -u
 +root=$(cd "$(dirname "$0")/.." && pwd)
 +name=${1:?a name for the test}
@@ -12383,7 +12456,7 @@ index 0000000..3ff4147
 +: > "$log"
 +# What a test changes in a menu goes into a copy of the settings, never into run.conf.
 +cp -f "$root/run.conf" "$out/run.conf" 2>/dev/null || : > "$out/run.conf"
-+(cd "$root" && EXE="$exe" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO=0 \
++(cd "$root" && EXE="$exe" VR_TEST_MENYOO="${VR_TEST_MENYOO:-0}" ./run.sh play VICTORY_MENU_FILE="Z:${out//\//\\}\\run.conf" VICTORY_VR=1 VICTORY_VR_TEST=1 VICTORY_AUTO_ENTER=1 VICTORY_VR_MENYOO="${VR_TEST_MENYOO:-0}" \
 +  VICTORY_CAPTURE="Z:${out//\//\\}" "$@" > "$log" 2>&1 &)
 +# In play once the camera has found the player's skeleton.
 +for _ in $(seq 1 150); do
