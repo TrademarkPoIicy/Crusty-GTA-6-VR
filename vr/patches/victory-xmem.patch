@@ -6478,10 +6478,10 @@ index 670c377..9c49f8b 100644
      let stub = match callhook::after_stub(look_returned) {
 diff --git a/crates/victory-hle/src/vrcam.rs b/crates/victory-hle/src/vrcam.rs
 new file mode 100644
-index 0000000..8f150d3
+index 0000000..96bd70a
 --- /dev/null
 +++ b/crates/victory-hle/src/vrcam.rs
-@@ -0,0 +1,1103 @@
+@@ -0,0 +1,1124 @@
 +//! The title's camera placed for the headset each frame (`VICTORY_VR=1`),
 +//! for build 1.0.2.1: at the player's eyes (first person), and with
 +//! `VICTORY_VR_3D=eyes` moved to the left and the right eye on alternate
@@ -7233,6 +7233,27 @@ index 0000000..8f150d3
 +        .map(|(forward, _)| forward)
 +}
 +
++/// Where the title itself aims: its own camera's forward where that is
++/// known; in a test run that looks at the player from outside, the way the
++/// ped faces; else, while the view is not the headset's, the frame's.
++pub(crate) fn title_aim() -> Option<[f32; 3]> {
++    if let Some(forward) = title_forward() {
++        return Some(forward);
++    }
++    let base = BASE.load(Ordering::Relaxed);
++    if base == 0 {
++        return None;
++    }
++    if test_camera_on() {
++        let ped = PLAYER_PED.load(Ordering::Relaxed);
++        return read_floats::<3>(ped + PED_MATRIX + 0x10);
++    }
++    if view_rows().is_some() {
++        return None;
++    }
++    read_floats::<3>(base + CAM_FRAME + 0x10)
++}
++
 +/// The view last written into the rendered camera frame (its right, forward
 +/// and up), and when.
 +static VIEW: std::sync::Mutex<Option<([[f32; 3]; 3], std::time::Instant)>> =
@@ -7587,10 +7608,10 @@ index 0000000..8f150d3
 +}
 diff --git a/crates/victory-hle/src/vrguns.rs b/crates/victory-hle/src/vrguns.rs
 new file mode 100644
-index 0000000..2fb8571
+index 0000000..1a06c33
 --- /dev/null
 +++ b/crates/victory-hle/src/vrguns.rs
-@@ -0,0 +1,1290 @@
+@@ -0,0 +1,1300 @@
 +//! The weapon in the player's hand (`VICTORY_VR=1`), for build 1.0.2.1.
 +//!
 +//! The title's own look-ups (found by Menyoo DX12, `rvas.json`): a ped's
@@ -7673,7 +7694,7 @@ index 0000000..2fb8571
 +
 +/// Counts one more sight of the weapon `object` held this way in `hand`, and
 +/// gives the grip.
-+fn held_as(hand: usize, object: usize, lie: Quat, place: Vec3) -> (Quat, Vec3) {
++fn held_as(hand: usize, object: usize, lie: Quat, place: Vec3, aims: bool) -> (Quat, Vec3) {
 +    let mut kept = LIE.lock().unwrap_or_else(|e| e.into_inner());
 +    let now = std::time::Instant::now();
 +    if !kept[hand].as_ref().is_some_and(|h| h.object == object) {
@@ -7693,7 +7714,10 @@ index 0000000..2fb8571
 +    // The way the title holds the weapon once its aim has come to rest is
 +    // the firing grip: once that was seen, only that counts. Until then the
 +    // weapon is held as the title carries it.
-+    if aim_settled() {
++    // The title's aim: the aim held for a while and the weapon's barrel
++    // along where the title aims (a weapon just drawn rests for a moment
++    // too, pointing elsewhere, with the hand not yet closed on it).
++    if aim_settled() && aims {
 +        let between = held.last.0.inverse().after(lie).normalized();
 +        let degrees = (2.0 * between.w.abs().min(1.0).acos()).to_degrees();
 +        let rests = degrees < 0.25 && (place - held.last.1).length() < 0.0008;
@@ -8050,7 +8074,14 @@ index 0000000..2fb8571
 +        .after(ped.inverse().after(weapon))
 +        .normalized();
 +    let place_now = animated.inverse().rotate(from_hand);
-+    let (lie, place) = held_as(which, entity, lie_now, place_now);
++    // Whether the title has the weapon in its aim: its barrel within about
++    // 18 degrees of where the title aims.
++    let aims = cam::title_aim().is_some_and(|[x, y, z]| {
++        let axis = barrel_axis(which);
++        let barrel = row(0) * axis.x + row(1) * axis.y + row(2) * axis.z;
++        barrel.dot(Vec3::new(x, y, z)) > 0.95
++    });
++    let (lie, place) = held_as(which, entity, lie_now, place_now, aims);
 +    // Where the title's animation has the left hand on the right hand's
 +    // weapon while it aims it (seen from the weapon): the place the left
 +    // hand takes when both hands are on it.

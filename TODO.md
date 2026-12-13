@@ -45,7 +45,7 @@ it on.
 - [ ] Guns whose model has no `wpn_anim_mag` bone (revolvers, shotguns?) have no reload by hand yet
 - [ ] Weapon switching by gesture, melee, throwables
 - [ ] During cutscenes and fades the interface plane shows as a dark box in the middle of the view
-- [ ] Hand placement on the gun still needs a close side view to judge; one side picture showed the right hand open in front of the grip
+- [ ] Hand placement on the gun: fixed for the assault rifle in side-camera test pictures (right hand closed on the pistol grip, left hand under the handguard when it holds, as the game's own aim has them); other guns and the headset unconfirmed. It still needs the game to have truly aimed that gun once
 - [ ] Picking guns up from the world with the hands
 - [ ] LARP and VODKA still have the older gun code (the gun trails the hand and shakes with recoil there): their VR changes need this fix carried over
 

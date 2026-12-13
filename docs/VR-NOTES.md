@@ -282,3 +282,11 @@ an instance of the game runs.
   weapon instead, nothing showed there: they are not what is drawn as the magazine.
 - Not tried: the weapon's render data itself, a reader trace (the tracer only catches writes), spawning a magazine
   prop of our own.
+
+## The grip from the title's real aim (2026-12-13)
+
+- `held_as` and the fingers took the first rest with the aim held; right after a weapon is drawn that is not the
+  aim yet (hand open, relation 0.1395, 0.0516, 0.0036 for the rifle against 0.152, 0.0735, -0.017 in the aim).
+  They are now taken only while the barrel is within about 18 degrees of `vrcam::title_aim()`.
+- To judge a hold: `VICTORY_VR_TEST_CAM=0.75,0.8,0.2,0.3` (from the right, ahead), once with `VICTORY_VR_HANDS=0`
+  (the title's own hold) and once with the hands on.
